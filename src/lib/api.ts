@@ -1,0 +1,88 @@
+import { fetch as tauriFetch } from "@tauri-apps/plugin-http";
+import { openUrl } from "@tauri-apps/plugin-opener";
+
+export const API_BASE_URL = (
+  import.meta.env.VITE_API_URL || "https://doneasap.app"
+).replace(/\/+$/, "");
+
+const TOKEN_KEY = "doneasap_desktop_token";
+
+export function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+export function getStoredToken(): string | null {
+  try {
+    return window.localStorage.getItem(TOKEN_KEY);
+  } catch {
+    return null;
+  }
+}
+
+export function saveStoredToken(token: string | null): void {
+  try {
+    if (token) window.localStorage.setItem(TOKEN_KEY, token);
+    else window.localStorage.removeItem(TOKEN_KEY);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export async function openExternalUrl(url: string): Promise<void> {
+  if (isTauriRuntime()) {
+    await openUrl(url).catch(() => {
+      window.open(url, "_blank", "noopener,noreferrer");
+    });
+  } else {
+    window.open(url, "_blank", "noopener,noreferrer");
+  }
+}
+
+export interface ApiFetchOptions extends RequestInit {
+  skipAuth?: boolean;
+}
+
+export async function apiFetch<T = any>(
+  path: string,
+  options: ApiFetchOptions = {}
+): Promise<{ ok: boolean; status: number; data: T; error?: string }> {
+  const { skipAuth, headers: customHeaders, ...rest } = options;
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    "x-client-platform": "desktop",
+    ...(customHeaders as Record<string, string> | undefined),
+  };
+
+  if (!skipAuth) {
+    const token = getStoredToken();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+  }
+
+  const url = path.startsWith("http")
+    ? path
+    : `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
+
+  try {
+    const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
+    const res = await fetcher(url, {
+      ...rest,
+      headers,
+    });
+    const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+    return {
+      ok: res.ok,
+      status: res.status,
+      data,
+      error: !res.ok ? data?.error || `Request failed (${res.status})` : undefined,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      status: 0,
+      data: {} as T,
+      error: err instanceof Error ? err.message : "Network unavailable",
+    };
+  }
+}

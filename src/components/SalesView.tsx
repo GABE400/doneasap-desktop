@@ -1,0 +1,666 @@
+import { useEffect, useMemo, useState } from "react";
+import {
+  BarChart3,
+  Clock,
+  CreditCard,
+  Download,
+  FileSpreadsheet,
+  Package,
+  Printer,
+  Receipt,
+  TrendingUp,
+  Wallet,
+} from "lucide-react";
+import { useAuth } from "../lib/auth-context";
+import { listLocalReceipts, type LocalReceipt } from "../lib/db";
+
+type PeriodKey = "today" | "yesterday" | "week" | "month" | "all";
+
+const PERIOD_LABELS: Record<PeriodKey, string> = {
+  today: "Today",
+  yesterday: "Yesterday",
+  week: "Last 7 Days",
+  month: "This Month",
+  all: "All Time",
+};
+
+function startOfDay(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
+}
+
+function isInPeriod(isoDate: string, period: PeriodKey): boolean {
+  if (period === "all") return true;
+  const date = new Date(isoDate);
+  if (Number.isNaN(date.getTime())) return false;
+
+  const now = new Date();
+  const todayStart = startOfDay(now);
+
+  if (period === "today") {
+    return date >= todayStart;
+  }
+  if (period === "yesterday") {
+    const yestStart = new Date(todayStart);
+    yestStart.setDate(yestStart.getDate() - 1);
+    return date >= yestStart && date < todayStart;
+  }
+  if (period === "week") {
+    const weekStart = new Date(todayStart);
+    weekStart.setDate(weekStart.getDate() - 6);
+    return date >= weekStart;
+  }
+  if (period === "month") {
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    return date >= monthStart;
+  }
+  return true;
+}
+
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function csvEscape(value: string | number): string {
+  const s = String(value ?? "");
+  if (/[",\n\r]/.test(s)) {
+    return `"${s.replace(/"/g, '""')}"`;
+  }
+  return s;
+}
+
+function normalizeMethod(rail?: string | null): string {
+  const raw = (rail || "").trim();
+  if (!raw) return "Cash";
+  const lower = raw.toLowerCase();
+  if (lower.includes("cash")) return "Cash";
+  if (lower.includes("card") || lower.includes("pos_card") || lower.includes("visa") || lower.includes("master")) {
+    return "Card";
+  }
+  if (lower.includes("mobile") || lower.includes("momo") || lower.includes("mpesa") || lower.includes("airtel") || lower.includes("mtn")) {
+    return "Mobile Money";
+  }
+  if (lower.includes("bank") || lower.includes("transfer") || lower.includes("eft")) {
+    return "Bank Transfer";
+  }
+  return raw;
+}
+
+export function SalesView() {
+  const { user, pendingCount, syncVersion } = useAuth();
+  const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
+  const [period, setPeriod] = useState<PeriodKey>("today");
+  const [notice, setNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    listLocalReceipts(2000)
+      .then((rows) => setReceipts(rows))
+      .catch(() => {});
+  }, [syncVersion]);
+
+  const filtered = useMemo(
+    () => receipts.filter((r) => isInPeriod(r.created_at, period)),
+    [receipts, period]
+  );
+
+  const primaryCurrency = useMemo(() => {
+    const first = filtered[0]?.currency || receipts[0]?.currency || "USD";
+    return first;
+  }, [filtered, receipts]);
+
+  const stats = useMemo(() => {
+    let totalRevenue = 0;
+    const byCurrency = new Map<string, number>();
+    const byMethod = new Map<string, { method: string; count: number; total: number }>();
+    const byItem = new Map<string, { name: string; qty: number; revenue: number }>();
+    const byBucket = new Map<string, { label: string; total: number; count: number; sortKey: number }>();
+
+    for (const r of filtered) {
+      const amt = Number(r.amount || 0);
+      const curr = r.currency || primaryCurrency;
+      totalRevenue += amt;
+      byCurrency.set(curr, (byCurrency.get(curr) || 0) + amt);
+
+      const method = normalizeMethod(r.rail);
+      const mEntry = byMethod.get(method) || { method, count: 0, total: 0 };
+      mEntry.count += 1;
+      mEntry.total += amt;
+      byMethod.set(method, mEntry);
+
+      // Parse itemized line items
+      if (r.items_json) {
+        try {
+          const parsed = JSON.parse(r.items_json);
+          if (Array.isArray(parsed)) {
+            for (const it of parsed) {
+              const name = String(it.description || "Counter Item").trim();
+              const qty = Number(it.quantity || 1);
+              const unit = Number(it.unitPrice ?? it.rate ?? 0);
+              const prev = byItem.get(name) || { name, qty: 0, revenue: 0 };
+              prev.qty += qty;
+              prev.revenue += qty * unit;
+              byItem.set(name, prev);
+            }
+          }
+        } catch {
+          // ignore malformed items_json
+        }
+      }
+
+      // Activity bucket (hourly for today/yesterday, daily for week/month/all)
+      const dt = new Date(r.created_at);
+      if (!Number.isNaN(dt.getTime())) {
+        if (period === "today" || period === "yesterday") {
+          const hr = dt.getHours();
+          const key = `${hr}`;
+          const label = `${String(hr).padStart(2, "0")}:00`;
+          const b = byBucket.get(key) || { label, total: 0, count: 0, sortKey: hr };
+          b.total += amt;
+          b.count += 1;
+          byBucket.set(key, b);
+        } else {
+          const dayKey = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}-${String(
+            dt.getDate()
+          ).padStart(2, "0")}`;
+          const label = dt.toLocaleDateString(undefined, { month: "short", day: "numeric" });
+          const b = byBucket.get(dayKey) || {
+            label,
+            total: 0,
+            count: 0,
+            sortKey: startOfDay(dt).getTime(),
+          };
+          b.total += amt;
+          b.count += 1;
+          byBucket.set(dayKey, b);
+        }
+      }
+    }
+
+    const txCount = filtered.length;
+    const avgSale = txCount > 0 ? totalRevenue / txCount : 0;
+
+    const methods = Array.from(byMethod.values()).sort((a, b) => b.total - a.total);
+    const topItems = Array.from(byItem.values())
+      .sort((a, b) => b.revenue - a.revenue)
+      .slice(0, 10);
+    const activity = Array.from(byBucket.values())
+      .sort((a, b) => a.sortKey - b.sortKey)
+      .slice(-14);
+    const maxActivity = activity.reduce((max, b) => Math.max(max, b.total), 0);
+
+    return {
+      totalRevenue,
+      txCount,
+      avgSale,
+      currencies: Array.from(byCurrency.entries()),
+      methods,
+      topItems,
+      activity,
+      maxActivity,
+    };
+  }, [filtered, period, primaryCurrency]);
+
+  const orgName = user?.organizationName || "DoneAsap POS";
+
+  const flashNotice = (msg: string) => {
+    setNotice(msg);
+    setTimeout(() => setNotice(null), 3500);
+  };
+
+  const buildZReportHtml = () => {
+    const generatedAt = new Date().toLocaleString();
+    const methodRows = stats.methods
+      .map(
+        (m) => `
+        <tr>
+          <td>${escapeHtml(m.method)} (${m.count})</td>
+          <td style="text-align:right;font-weight:700">${escapeHtml(primaryCurrency)} ${m.total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        </tr>`
+      )
+      .join("");
+
+    const itemRows = stats.topItems
+      .map(
+        (it) => `
+        <tr>
+          <td>${escapeHtml(it.name)} × ${it.qty}</td>
+          <td style="text-align:right">${escapeHtml(primaryCurrency)} ${it.revenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td>
+        </tr>`
+      )
+      .join("");
+
+    return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Z-Report — ${escapeHtml(PERIOD_LABELS[period])}</title>
+  <style>
+    body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; }
+    .sheet { max-width: 380px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }
+    h1 { font-size: 16px; margin: 0 0 4px; text-align: center; text-transform: uppercase; }
+    .sub { font-size: 11px; color: #475569; text-align: center; margin-bottom: 12px; }
+    .divider { border-top: 1px dashed #94a3b8; margin: 12px 0; }
+    table { width: 100%; border-collapse: collapse; font-size: 12px; }
+    td { padding: 4px 0; vertical-align: top; }
+    .section { font-size: 11px; font-weight: 700; text-transform: uppercase; color: #334155; margin: 8px 0 4px; }
+    .total { font-size: 16px; font-weight: 800; }
+    @media print { body { background: #fff; padding: 0; } .sheet { border: none; border-radius: 0; max-width: 80mm; padding: 4mm; } }
+  </style>
+</head>
+<body>
+  <div class="sheet">
+    <h1>${escapeHtml(orgName)}</h1>
+    <div class="sub">POS Sales Summary (Z-Report)<br/>Period: ${escapeHtml(PERIOD_LABELS[period])}<br/>Generated: ${escapeHtml(generatedAt)}</div>
+    <div class="divider"></div>
+    <table>
+      <tr><td>Total Sales</td><td style="text-align:right" class="total">${escapeHtml(primaryCurrency)} ${stats.totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
+      <tr><td>Transactions</td><td style="text-align:right;font-weight:700">${stats.txCount}</td></tr>
+      <tr><td>Average Ticket</td><td style="text-align:right">${escapeHtml(primaryCurrency)} ${stats.avgSale.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
+      <tr><td>Pending Syncs</td><td style="text-align:right">${pendingCount}</td></tr>
+    </table>
+    <div class="divider"></div>
+    <div class="section">Till Breakdown by Payment Method</div>
+    <table>${methodRows || "<tr><td colspan='2'>No sales recorded</td></tr>"}</table>
+    ${
+      itemRows
+        ? `<div class="divider"></div><div class="section">Top-Selling Items</div><table>${itemRows}</table>`
+        : ""
+    }
+    <div class="divider"></div>
+    <div class="sub">Cashier: ${escapeHtml(user?.name || user?.email || "Staff")} · DoneAsap POS</div>
+  </div>
+</body>
+</html>`;
+  };
+
+  const handleDownloadZReport = () => {
+    const html = buildZReportHtml();
+    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `DoneAsap-ZReport-${period}-${stamp}.html`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    flashNotice(`Saved Z-Report (${PERIOD_LABELS[period]}) offline.`);
+  };
+
+  const handleExportCsv = () => {
+    const headers = ["Receipt #", "Date", "Customer", "Payment Method", "Currency", "Amount", "Items"];
+    const rows = filtered.map((r) => {
+      let itemSummary = "";
+      if (r.items_json) {
+        try {
+          const arr = JSON.parse(r.items_json);
+          if (Array.isArray(arr)) {
+            itemSummary = arr
+              .map((it: any) => `${it.description || "Item"} x${it.quantity || 1}`)
+              .join("; ");
+          }
+        } catch {
+          // ignore
+        }
+      }
+      return [
+        r.receipt_number,
+        new Date(r.created_at).toISOString(),
+        r.client_name,
+        normalizeMethod(r.rail),
+        r.currency,
+        Number(r.amount || 0).toFixed(2),
+        itemSummary,
+      ]
+        .map(csvEscape)
+        .join(",");
+    });
+
+    const csv = [headers.join(","), ...rows].join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    const stamp = new Date().toISOString().slice(0, 10);
+    a.href = url;
+    a.download = `DoneAsap-Sales-${period}-${stamp}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    flashNotice(`Exported ${filtered.length} sales to CSV offline.`);
+  };
+
+  const handlePrintZReport = () => {
+    window.print();
+  };
+
+  return (
+    <div className="flex-1 flex flex-col p-6 gap-5 overflow-y-auto">
+      {/* Header & Period Switcher */}
+      <div className="flex flex-wrap items-center justify-between gap-4 no-print">
+        <div>
+          <h1 className="text-xl font-extrabold text-white flex items-center gap-2">
+            <BarChart3 className="w-5 h-5 text-yellow-400" />
+            <span>Sales Summary & Till Report</span>
+          </h1>
+          <p className="text-xs text-slate-400 mt-0.5">
+            Calculated 100% offline from local SQLite counter receipts · Includes unsynced sales
+          </p>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center bg-[#0e1320] border border-white/10 rounded-xl p-1">
+            {(Object.keys(PERIOD_LABELS) as PeriodKey[]).map((key) => (
+              <button
+                key={key}
+                onClick={() => setPeriod(key)}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition cursor-pointer ${
+                  period === key
+                    ? "bg-yellow-400 text-slate-950"
+                    : "text-slate-300 hover:text-white"
+                }`}
+              >
+                {PERIOD_LABELS[key]}
+              </button>
+            ))}
+          </div>
+
+          <button
+            onClick={handlePrintZReport}
+            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            title="Print 80mm Z-Report"
+          >
+            <Printer className="w-3.5 h-3.5 text-yellow-400" />
+            <span>Print Z-Report</span>
+          </button>
+
+          <button
+            onClick={handleDownloadZReport}
+            className="px-3 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white flex items-center gap-1.5 cursor-pointer"
+            title="Download Z-Report HTML offline"
+          >
+            <Download className="w-3.5 h-3.5 text-emerald-400" />
+            <span>Z-Report</span>
+          </button>
+
+          <button
+            onClick={handleExportCsv}
+            className="px-3 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 text-xs font-extrabold flex items-center gap-1.5 cursor-pointer"
+            title="Export sales to CSV offline"
+          >
+            <FileSpreadsheet className="w-3.5 h-3.5" />
+            <span>Export CSV</span>
+          </button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-300 no-print">
+          {notice}
+        </div>
+      )}
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 no-print">
+        <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+            <span>Total Sales ({PERIOD_LABELS[period]})</span>
+            <Wallet className="w-4 h-4 text-yellow-400" />
+          </div>
+          <div className="text-2xl font-extrabold text-white mt-2">
+            {primaryCurrency}{" "}
+            {stats.totalRevenue.toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </div>
+          {stats.currencies.length > 1 && (
+            <div className="text-[11px] text-slate-400 mt-1">
+              {stats.currencies
+                .map(([c, v]) => `${c} ${v.toLocaleString(undefined, { maximumFractionDigits: 2 })}`)
+                .join(" · ")}
+            </div>
+          )}
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+            <span>Transactions</span>
+            <Receipt className="w-4 h-4 text-sky-400" />
+          </div>
+          <div className="text-2xl font-extrabold text-white mt-2">{stats.txCount}</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {receipts.length} total stored locally
+          </div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+            <span>Average Sale</span>
+            <TrendingUp className="w-4 h-4 text-emerald-400" />
+          </div>
+          <div className="text-2xl font-extrabold text-white mt-2">
+            {primaryCurrency}{" "}
+            {stats.avgSale.toLocaleString(undefined, {
+              minimumFractionDigits: 2,
+              maximumFractionDigits: 2,
+            })}
+          </div>
+          <div className="text-[11px] text-slate-400 mt-1">Per walk-in receipt</div>
+        </div>
+
+        <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
+          <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
+            <span>Pending Cloud Sync</span>
+            <Clock className="w-4 h-4 text-amber-400" />
+          </div>
+          <div className="text-2xl font-extrabold text-white mt-2">{pendingCount}</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {pendingCount === 0 ? "All sales synced to cloud" : "Will auto-sync when online"}
+          </div>
+        </div>
+      </div>
+
+      {/* Main Breakdown Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 no-print">
+        {/* Payment Method Breakdown (Till Reconciliation) */}
+        <div className="p-5 rounded-2xl bg-[#0e1320] border border-white/10 flex flex-col gap-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+                <CreditCard className="w-4 h-4 text-yellow-400" />
+                <span>Till Breakdown by Payment Method</span>
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Match cash drawer, POS terminal, and mobile money totals
+              </p>
+            </div>
+          </div>
+
+          {stats.methods.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-400">
+              No sales recorded for {PERIOD_LABELS[period].toLowerCase()}.
+            </div>
+          ) : (
+            <div className="flex flex-col gap-3">
+              {stats.methods.map((m) => {
+                const pct = stats.totalRevenue > 0 ? Math.round((m.total / stats.totalRevenue) * 100) : 0;
+                return (
+                  <div key={m.method} className="space-y-1.5">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="font-bold text-white">
+                        {m.method}{" "}
+                        <span className="text-slate-400 font-normal">
+                          ({m.count} {m.count === 1 ? "sale" : "sales"} · {pct}%)
+                        </span>
+                      </span>
+                      <span className="font-extrabold text-yellow-400">
+                        {primaryCurrency}{" "}
+                        {m.total.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </span>
+                    </div>
+                    <div className="h-2 rounded-full bg-white/5 overflow-hidden">
+                      <div
+                        className="h-full rounded-full bg-yellow-400 transition-all"
+                        style={{ width: `${Math.max(pct, 2)}%` }}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Top-Selling Items */}
+        <div className="p-5 rounded-2xl bg-[#0e1320] border border-white/10 flex flex-col gap-4">
+          <div>
+            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <Package className="w-4 h-4 text-yellow-400" />
+              <span>Top-Selling Items</span>
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Best performers by revenue in {PERIOD_LABELS[period].toLowerCase()}
+            </p>
+          </div>
+
+          {stats.topItems.length === 0 ? (
+            <div className="py-10 text-center text-xs text-slate-400">
+              No itemized sales recorded for {PERIOD_LABELS[period].toLowerCase()}.
+            </div>
+          ) : (
+            <div className="divide-y divide-white/5">
+              {stats.topItems.map((it, idx) => (
+                <div key={it.name} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span className="w-5 h-5 rounded-md bg-white/5 text-slate-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                      {idx + 1}
+                    </span>
+                    <span className="font-semibold text-white truncate">{it.name}</span>
+                  </div>
+                  <div className="flex items-center gap-4 shrink-0">
+                    <span className="text-slate-400 font-mono">{it.qty} sold</span>
+                    <span className="font-extrabold text-white min-w-[90px] text-right">
+                      {primaryCurrency}{" "}
+                      {it.revenue.toLocaleString(undefined, {
+                        minimumFractionDigits: 2,
+                        maximumFractionDigits: 2,
+                      })}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Activity Bar Chart */}
+      {stats.activity.length > 0 && (
+        <div className="p-5 rounded-2xl bg-[#0e1320] border border-white/10 no-print">
+          <div className="flex items-center justify-between mb-4">
+            <div>
+              <h2 className="text-sm font-extrabold text-white">
+                {period === "today" || period === "yesterday"
+                  ? "Hourly Sales Activity"
+                  : "Daily Sales Activity"}
+              </h2>
+              <p className="text-[11px] text-slate-400">
+                Revenue distribution across {PERIOD_LABELS[period].toLowerCase()}
+              </p>
+            </div>
+          </div>
+          <div className="h-36 flex items-end gap-2 pt-4">
+            {stats.activity.map((b) => {
+              const heightPct =
+                stats.maxActivity > 0 ? Math.max(8, Math.round((b.total / stats.maxActivity) * 100)) : 8;
+              return (
+                <div
+                  key={b.label}
+                  className="flex-1 flex flex-col items-center gap-1.5 min-w-0"
+                  title={`${b.label}: ${primaryCurrency} ${b.total.toLocaleString()} (${b.count} sales)`}
+                >
+                  <div className="w-full flex-1 flex items-end justify-center">
+                    <div
+                      className="w-full max-w-[40px] rounded-t-lg bg-yellow-400/85 hover:bg-yellow-300 transition-all"
+                      style={{ height: `${heightPct}%` }}
+                    />
+                  </div>
+                  <span className="text-[10px] text-slate-400 truncate max-w-full">{b.label}</span>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Printable 80mm Z-Report block (shown only during window.print()) */}
+      <div
+        id="printable-receipt"
+        className="hidden print:block bg-white text-black p-4 font-mono text-xs"
+      >
+        <div className="text-center font-bold text-sm uppercase">{orgName}</div>
+        <div className="text-center text-[11px]">
+          POS Z-REPORT — {PERIOD_LABELS[period].toUpperCase()}
+        </div>
+        <div className="text-center text-[10px] mb-2">{new Date().toLocaleString()}</div>
+        <hr className="border-dashed border-black my-2" />
+        <div className="flex justify-between font-bold">
+          <span>TOTAL SALES</span>
+          <span>
+            {primaryCurrency} {stats.totalRevenue.toFixed(2)}
+          </span>
+        </div>
+        <div className="flex justify-between">
+          <span>Transactions</span>
+          <span>{stats.txCount}</span>
+        </div>
+        <div className="flex justify-between">
+          <span>Average Ticket</span>
+          <span>
+            {primaryCurrency} {stats.avgSale.toFixed(2)}
+          </span>
+        </div>
+        <hr className="border-dashed border-black my-2" />
+        <div className="font-bold mb-1">BY PAYMENT METHOD</div>
+        {stats.methods.map((m) => (
+          <div key={m.method} className="flex justify-between">
+            <span>
+              {m.method} ({m.count})
+            </span>
+            <span>
+              {primaryCurrency} {m.total.toFixed(2)}
+            </span>
+          </div>
+        ))}
+        {stats.topItems.length > 0 && (
+          <>
+            <hr className="border-dashed border-black my-2" />
+            <div className="font-bold mb-1">TOP ITEMS</div>
+            {stats.topItems.map((it) => (
+              <div key={it.name} className="flex justify-between">
+                <span>
+                  {it.name} x{it.qty}
+                </span>
+                <span>
+                  {primaryCurrency} {it.revenue.toFixed(2)}
+                </span>
+              </div>
+            ))}
+          </>
+        )}
+        <hr className="border-dashed border-black my-2" />
+        <div className="text-center text-[10px]">
+          Cashier: {user?.name || user?.email || "Staff"} · DoneAsap POS
+        </div>
+      </div>
+    </div>
+  );
+}

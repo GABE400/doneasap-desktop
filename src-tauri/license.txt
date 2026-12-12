@@ -1,0 +1,27 @@
+DONEASAP POS DESKTOP — TERMS OF SERVICE & END-USER LICENSE AGREEMENT (EULA)
+Effective Date: 2026
+Publisher: DoneAsap Inc. (powered by Techado Tech Limited)
+Website: https://doneasap.app/terms
+
+BY INSTALLING OR USING THE DONEASAP POS DESKTOP APPLICATION ("SOFTWARE"), YOU AGREE TO BE BOUND BY THESE TERMS AND CONDITIONS:
+
+1. LICENSE GRANT
+DoneAsap Inc. grants you a limited, non-exclusive, non-transferable, revocable license to install and use the Software on Windows devices solely for managing your business point-of-sale (POS), walk-in customer receipts, inventory, and workspace synchronization with your DoneAsap account.
+
+2. SUBSCRIPTION & BILLING
+Access to DoneAsap cloud synchronization and workspace features requires an active DoneAsap subscription or trial managed at https://doneasap.app. Subscription fees, renewals, and cancellations are governed by the DoneAsap Terms of Service (https://doneasap.app/terms) and Refund Policy (https://doneasap.app/refund-policy).
+
+3. OFFLINE DATA & SYNCHRONIZATION
+The Software stores product catalogs, customer records, and sales receipts locally in an encrypted-at-rest SQLite database on your device to enable offline retail operation. You are responsible for maintaining physical security and backups of your counter workstation. Pending offline transactions synchronize automatically when internet connectivity is restored.
+
+4. ACCEPTABLE USE & RESTRICTIONS
+You may not reverse engineer, decompile, resell, redistribute, or use the Software for unlawful commercial activity or fraudulent tax/receipt generation.
+
+5. PRIVACY & DATA PROTECTION
+Business and customer data processed by DoneAsap is handled strictly in accordance with our Privacy & Data Policy at https://doneasap.app/terms. We do not sell your customer or sales data.
+
+6. DISCLAIMER & LIMITATION OF LIABILITY
+THE SOFTWARE IS PROVIDED "AS IS" WITHOUT WARRANTIES OF ANY KIND. TO THE MAXIMUM EXTENT PERMITTED BY LAW, DONEASAP INC. AND TECHADO TECH LIMITED SHALL NOT BE LIABLE FOR INDIRECT, INCIDENTAL, OR CONSEQUENTIAL DAMAGES ARISING FROM USE OF THE SOFTWARE.
+
+7. CONTACT
+For support or legal inquiries, contact support@doneasap.app or visit https://doneasap.app/contact.
