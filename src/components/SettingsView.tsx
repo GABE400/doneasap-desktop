@@ -9,19 +9,21 @@ export function SettingsView() {
   const {
     user,
     entitlement,
+    baseCurrency: ctxBaseCurrency,
     isOnline,
     isSyncing,
     pendingCount,
     lastSyncedAt,
     triggerSync,
     refreshUser,
+    updateBaseCurrency,
     logout,
   } = useAuth();
 
   const [name, setName] = useState(user?.organizationName || "");
   const [country, setCountry] = useState("");
   const [address, setAddress] = useState("");
-  const [baseCurrency, setBaseCurrency] = useState(user?.baseCurrency || "USD");
+  const [baseCurrency, setBaseCurrency] = useState(ctxBaseCurrency || user?.baseCurrency || "USD");
   const [taxId, setTaxId] = useState("");
   const [defaultTaxRate, setDefaultTaxRate] = useState("0");
   const [saving, setSaving] = useState(false);
@@ -36,7 +38,9 @@ export function SettingsView() {
         setName(org.name || "");
         setCountry(org.country || "");
         setAddress(org.address || "");
-        setBaseCurrency((org.base_currency || "USD").toUpperCase());
+        const nextCurr = (org.base_currency || ctxBaseCurrency || "USD").toUpperCase();
+        setBaseCurrency(nextCurr);
+        updateBaseCurrency(nextCurr).catch(() => {});
         setTaxId(org.tax_id || "");
         setDefaultTaxRate(String(org.default_tax_rate ?? 0));
       })
@@ -45,9 +49,14 @@ export function SettingsView() {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!isOnline || !name.trim()) return;
-    setSaving(true);
     setStatusMsg(null);
+    await updateBaseCurrency(baseCurrency);
+    if (!isOnline) {
+      setStatusMsg(`Currency updated to ${baseCurrency} locally. Connect online to sync shop details.`);
+      return;
+    }
+    if (!name.trim()) return;
+    setSaving(true);
     const res = await apiFetch("/api/settings/branding", {
       method: "PATCH",
       body: JSON.stringify({
@@ -62,7 +71,7 @@ export function SettingsView() {
     setSaving(false);
     if (res.ok) {
       await refreshUser();
-      setStatusMsg("Shop settings saved and synced.");
+      setStatusMsg(`Shop settings saved (${baseCurrency}) and synced across POS & Sales.`);
     } else {
       setStatusMsg(res.error || "Could not save settings.");
     }
@@ -199,11 +208,11 @@ export function SettingsView() {
 
           <button
             type="submit"
-            disabled={saving || !isOnline}
+            disabled={saving}
             className="px-5 py-2.5 rounded-xl bg-yellow-400 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <Save className="w-3.5 h-3.5" />
-            {saving ? "Saving..." : "Save Shop Settings"}
+            {saving ? "Saving..." : isOnline ? "Save Shop Settings" : "Save Currency Locally"}
           </button>
         </form>
 

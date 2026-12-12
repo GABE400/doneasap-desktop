@@ -80,6 +80,7 @@ function evaluateBillingLock(
 interface AuthContextValue {
   user: DesktopUser | null;
   entitlement: DesktopEntitlement | null;
+  baseCurrency: string;
   billingLockReason: BillingLockReason;
   isLoading: boolean;
   isOnline: boolean;
@@ -97,6 +98,7 @@ interface AuthContextValue {
   logout: () => Promise<void>;
   refreshUser: () => Promise<DesktopUser | null>;
   refreshBilling: () => Promise<DesktopEntitlement | null>;
+  updateBaseCurrency: (currency: string) => Promise<void>;
   triggerSync: () => Promise<SyncRunSummary | null>;
   refreshLocalCounters: () => Promise<void>;
 }
@@ -106,6 +108,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<DesktopUser | null>(null);
   const [entitlement, setEntitlement] = useState<DesktopEntitlement | null>(null);
+  const [baseCurrency, setBaseCurrency] = useState<string>("USD");
   const [clockTampered, setClockTampered] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(
@@ -171,6 +174,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     return null;
   }, []);
 
+  const updateBaseCurrency = useCallback(async (currency: string) => {
+    const clean = (currency || "USD").trim().toUpperCase();
+    setBaseCurrency(clean);
+    await setSyncMeta("base_currency", clean).catch(() => {});
+  }, []);
+
+  const refreshSettingsCurrency = useCallback(async () => {
+    const res = await apiFetch<{ organization?: { base_currency?: string | null } }>(
+      "/api/settings/branding"
+    );
+    const curr = res.data?.organization?.base_currency;
+    if (res.ok && curr) {
+      await updateBaseCurrency(curr);
+    }
+  }, [updateBaseCurrency]);
+
   const triggerSync = useCallback(async (): Promise<SyncRunSummary | null> => {
     if (isSyncing) return null;
     setIsSyncing(true);
@@ -179,12 +198,12 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       setPendingCount(summary.pendingRemaining);
       setLastSyncedAt(summary.lastSyncedAt);
       setSyncVersion((v) => v + 1);
-      await refreshBilling();
+      await Promise.all([refreshBilling(), refreshSettingsCurrency()]);
       return summary;
     } finally {
       setIsSyncing(false);
     }
-  }, [isSyncing, refreshBilling]);
+  }, [isSyncing, refreshBilling, refreshSettingsCurrency]);
 
   // Offline-first cold boot
   useEffect(() => {
@@ -193,11 +212,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const token = getStoredToken();
         if (token) {
-          const [cachedUserRaw, cachedEntRaw, lastClockRaw] = await Promise.all([
+          const [cachedUserRaw, cachedEntRaw, lastClockRaw, cachedCurrency] = await Promise.all([
             getSyncMeta("cached_user_json"),
             getSyncMeta("cached_entitlement_json"),
             getSyncMeta("last_seen_clock_ms"),
+            getSyncMeta("base_currency"),
           ]);
+          if (active && cachedCurrency) {
+            setBaseCurrency(cachedCurrency.toUpperCase());
+          }
           const nowMs = Date.now();
           const lastClockMs = lastClockRaw ? Number(lastClockRaw) : 0;
           if (active && lastClockMs > 0 && nowMs + CLOCK_ROLLBACK_TOLERANCE_MS < lastClockMs) {
@@ -313,6 +336,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       value={{
         user,
         entitlement,
+        baseCurrency,
         billingLockReason,
         isLoading,
         isOnline,
@@ -325,6 +349,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         logout,
         refreshUser,
         refreshBilling,
+        updateBaseCurrency,
         triggerSync,
         refreshLocalCounters,
       }}

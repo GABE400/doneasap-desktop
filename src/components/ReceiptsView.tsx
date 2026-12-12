@@ -5,7 +5,7 @@ import { listLocalClients, listLocalReceipts, type LocalClient, type LocalReceip
 import { ReceiptActionModal } from "./ReceiptActionModal";
 
 export function ReceiptsView() {
-  const { user, isOnline, syncVersion } = useAuth();
+  const { user, baseCurrency, isOnline, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [clients, setClients] = useState<LocalClient[]>([]);
   const [search, setSearch] = useState("");
@@ -97,7 +97,7 @@ export function ReceiptsView() {
                     {new Date(r.created_at).toLocaleString()}
                   </td>
                   <td className="px-4 py-3 text-right font-extrabold text-white">
-                    {r.currency} {Number(r.amount || 0).toLocaleString()}
+                    {r.currency || baseCurrency} {Number(r.amount || 0).toLocaleString()}
                   </td>
                 </tr>
               ))}

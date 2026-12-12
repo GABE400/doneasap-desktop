@@ -90,7 +90,7 @@ function normalizeMethod(rail?: string | null): string {
 }
 
 export function SalesView() {
-  const { user, pendingCount, syncVersion } = useAuth();
+  const { user, baseCurrency, pendingCount, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [period, setPeriod] = useState<PeriodKey>("today");
   const [notice, setNotice] = useState<string | null>(null);
@@ -106,10 +106,7 @@ export function SalesView() {
     [receipts, period]
   );
 
-  const primaryCurrency = useMemo(() => {
-    const first = filtered[0]?.currency || receipts[0]?.currency || "USD";
-    return first;
-  }, [filtered, receipts]);
+  const primaryCurrency = baseCurrency || "USD";
 
   const stats = useMemo(() => {
     let totalRevenue = 0;

@@ -6,7 +6,7 @@ import { useAuth } from "../lib/auth-context";
 const CURRENCIES = ["USD", "ZMW", "ZAR", "KES", "NGN", "GBP", "EUR"] as const;
 
 export function OnboardingScreen() {
-  const { user, refreshUser, refreshBilling, triggerSync, logout } = useAuth();
+  const { user, refreshUser, refreshBilling, updateBaseCurrency, triggerSync, logout } = useAuth();
   const [companyName, setCompanyName] = useState(user?.organizationName || "");
   const [country, setCountry] = useState("Zambia");
   const [baseCurrency, setBaseCurrency] = useState(user?.baseCurrency || "ZMW");
@@ -64,6 +64,7 @@ export function OnboardingScreen() {
       setErr(res.error || "Could not save shop profile.");
       return;
     }
+    await updateBaseCurrency(baseCurrency);
     await refreshUser();
     await refreshBilling();
     triggerSync().catch(() => {});

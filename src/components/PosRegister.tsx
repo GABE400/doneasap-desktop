@@ -30,7 +30,7 @@ interface CustomCartItem {
 }
 
 export function PosRegister() {
-  const { user, isOnline, syncVersion, triggerSync, refreshLocalCounters } = useAuth();
+  const { user, baseCurrency, isOnline, syncVersion, triggerSync, refreshLocalCounters } = useAuth();
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [products, setProducts] = useState<LocalProduct[]>([]);
@@ -110,7 +110,7 @@ export function PosRegister() {
           description: prod.name,
           quantity: qty,
           unitPrice: Number(prod.unit_price || 0),
-          currency: prod.currency || user?.baseCurrency || "USD",
+          currency: baseCurrency,
         };
       })
       .filter((x): x is NonNullable<typeof x> => Boolean(x)),
@@ -119,12 +119,12 @@ export function PosRegister() {
       description: c.description,
       quantity: c.quantity,
       unitPrice: c.unitPrice,
-      currency: user?.baseCurrency || "USD",
+      currency: baseCurrency,
     })),
   ];
 
   const cartTotal = cartItems.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
-  const currency = cartItems[0]?.currency || user?.baseCurrency || "USD";
+  const currency = baseCurrency;
   const tenderedNum = Number(cashTendered.replace(/[^0-9.]/g, "")) || 0;
   const changeDue = rail === "Cash" && tenderedNum > cartTotal ? tenderedNum - cartTotal : 0;
 
@@ -211,7 +211,7 @@ export function PosRegister() {
         name: prodName.trim(),
         sku: prodSku.trim() || undefined,
         unitPrice: price,
-        currency: user?.baseCurrency || "USD",
+        currency: baseCurrency,
         stockQuantity: stock,
       });
       setProdModalOpen(false);
@@ -338,7 +338,7 @@ export function PosRegister() {
                     <div className="flex items-center justify-between gap-2">
                       <div>
                         <p className="text-base font-extrabold text-yellow-400">
-                          {item.currency} {Number(item.unit_price).toLocaleString()}
+                          {baseCurrency} {Number(item.unit_price).toLocaleString()}
                         </p>
                         <p
                           className={`text-[11px] font-semibold ${
@@ -538,7 +538,7 @@ export function PosRegister() {
               <input
                 value={prodPrice}
                 onChange={(e) => setProdPrice(e.target.value)}
-                placeholder={`Price (${user?.baseCurrency || "USD"}) *`}
+                placeholder={`Price (${baseCurrency}) *`}
                 className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
               />
               <input
