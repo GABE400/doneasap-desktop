@@ -584,7 +584,7 @@ export function SalesView() {
               return (
                 <div
                   key={b.label}
-                  className="flex-1 flex flex-col items-center gap-1.5 min-w-0"
+                  className="flex-1 h-full flex flex-col items-center gap-1.5 min-w-0"
                   title={`${b.label}: ${primaryCurrency} ${b.total.toLocaleString()} (${b.count} sales)`}
                 >
                   <div className="w-full flex-1 flex items-end justify-center">

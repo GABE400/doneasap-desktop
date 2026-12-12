@@ -14,6 +14,18 @@ export interface DesktopUser {
   baseCurrency?: string;
 }
 
+export const OFFLINE_GRACE_DAYS = 7;
+const OFFLINE_GRACE_MS = OFFLINE_GRACE_DAYS * 24 * 60 * 60 * 1000;
+const CLOCK_ROLLBACK_TOLERANCE_MS = 60 * 60 * 1000; // 1 hour tolerance for DST/timezone shifts
+
+export type BillingLockReason =
+  | "activation_required"
+  | "subscription_expired"
+  | "offline_grace_expired"
+  | "clock_tampered"
+  | "verification_required"
+  | null;
+
 export interface DesktopEntitlement {
   accessMode: "active" | "read_only" | "activation_required";
   hasAccess: boolean;
@@ -22,11 +34,53 @@ export interface DesktopEntitlement {
   billingProvider: string | null;
   status: string | null;
   daysRemaining: number | null;
+  verifiedAt?: string | null;
+  expiresAt?: string | null;
+}
+
+function evaluateBillingLock(
+  user: DesktopUser | null,
+  entitlement: DesktopEntitlement | null,
+  clockTampered: boolean
+): BillingLockReason {
+  if (!user) return null;
+  if (user.role === "admin") return null;
+  if (clockTampered) return "clock_tampered";
+  if (!entitlement) return "verification_required";
+
+  // Block BOTH never-activated ("activation_required") AND expired ("read_only" / !hasAccess)
+  if (!entitlement.hasAccess) {
+    return entitlement.accessMode === "read_only"
+      ? "subscription_expired"
+      : "activation_required";
+  }
+
+  const now = Date.now();
+
+  // Require an online re-check at least once every 7 days
+  if (!entitlement.verifiedAt) {
+    return "verification_required";
+  }
+  const verifiedMs = Date.parse(entitlement.verifiedAt);
+  if (Number.isNaN(verifiedMs) || now - verifiedMs > OFFLINE_GRACE_MS) {
+    return "offline_grace_expired";
+  }
+
+  // If the trial or billing period end date has passed while offline, lock until renewed online
+  if (entitlement.expiresAt) {
+    const expiresMs = Date.parse(entitlement.expiresAt);
+    if (!Number.isNaN(expiresMs) && now > expiresMs) {
+      return "subscription_expired";
+    }
+  }
+
+  return null;
 }
 
 interface AuthContextValue {
   user: DesktopUser | null;
   entitlement: DesktopEntitlement | null;
+  billingLockReason: BillingLockReason;
   isLoading: boolean;
   isOnline: boolean;
   isSyncing: boolean;
@@ -52,6 +106,7 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [user, setUser] = useState<DesktopUser | null>(null);
   const [entitlement, setEntitlement] = useState<DesktopEntitlement | null>(null);
+  const [clockTampered, setClockTampered] = useState(false);
   const [isLoading, setIsLoading] = useState(true);
   const [isOnline, setIsOnline] = useState(
     typeof navigator !== "undefined" ? navigator.onLine : true
@@ -84,17 +139,33 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const refreshBilling = useCallback(async (): Promise<DesktopEntitlement | null> => {
     const res = await apiFetch<any>("/api/billing/status");
     if (res.ok && res.data) {
+      const nowMs = Date.now();
+      const sub = res.data.subscription || {};
+      const daysRemaining = typeof sub.daysRemaining === "number" ? sub.daysRemaining : null;
+      const serverExpiresAt =
+        sub.currentPeriodEnd ||
+        sub.trialEndsAt ||
+        (daysRemaining !== null
+          ? new Date(nowMs + Math.max(0, daysRemaining) * 24 * 60 * 60 * 1000).toISOString()
+          : null);
+
       const nextEnt: DesktopEntitlement = {
         accessMode: res.data.accessMode || "activation_required",
         hasAccess: Boolean(res.data.hasAccess),
         planName: res.data.plan?.name || "Starter",
         planTier: res.data.plan?.id || "starter",
-        billingProvider: res.data.subscription?.billingProvider || null,
-        status: res.data.subscription?.status || null,
-        daysRemaining: res.data.subscription?.daysRemaining ?? null,
+        billingProvider: sub.billingProvider || null,
+        status: sub.status || null,
+        daysRemaining,
+        verifiedAt: new Date(nowMs).toISOString(),
+        expiresAt: serverExpiresAt,
       };
       setEntitlement(nextEnt);
-      await setSyncMeta("cached_entitlement_json", JSON.stringify(nextEnt)).catch(() => {});
+      setClockTampered(false);
+      await Promise.all([
+        setSyncMeta("cached_entitlement_json", JSON.stringify(nextEnt)).catch(() => {}),
+        setSyncMeta("last_seen_clock_ms", String(nowMs)).catch(() => {}),
+      ]);
       return nextEnt;
     }
     return null;
@@ -122,10 +193,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       try {
         const token = getStoredToken();
         if (token) {
-          const [cachedUserRaw, cachedEntRaw] = await Promise.all([
+          const [cachedUserRaw, cachedEntRaw, lastClockRaw] = await Promise.all([
             getSyncMeta("cached_user_json"),
             getSyncMeta("cached_entitlement_json"),
+            getSyncMeta("last_seen_clock_ms"),
           ]);
+          const nowMs = Date.now();
+          const lastClockMs = lastClockRaw ? Number(lastClockRaw) : 0;
+          if (active && lastClockMs > 0 && nowMs + CLOCK_ROLLBACK_TOLERANCE_MS < lastClockMs) {
+            setClockTampered(true);
+          } else if (nowMs > lastClockMs) {
+            await setSyncMeta("last_seen_clock_ms", String(nowMs)).catch(() => {});
+          }
           if (active && cachedUserRaw) {
             try {
               setUser(JSON.parse(cachedUserRaw) as DesktopUser);
@@ -227,11 +306,14 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setLastSyncedAt(null);
   };
 
+  const billingLockReason = evaluateBillingLock(user, entitlement, clockTampered);
+
   return (
     <AuthContext.Provider
       value={{
         user,
         entitlement,
+        billingLockReason,
         isLoading,
         isOnline,
         isSyncing,

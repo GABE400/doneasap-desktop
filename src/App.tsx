@@ -10,7 +10,7 @@ import { SalesView } from "./components/SalesView";
 import { SettingsView } from "./components/SettingsView";
 
 function DesktopShell() {
-  const { user, entitlement, isLoading, isOnline, isSyncing, pendingCount, triggerSync } =
+  const { user, billingLockReason, isLoading, isOnline, isSyncing, pendingCount, triggerSync } =
     useAuth();
   const [tab, setTab] = useState<"pos" | "sales" | "receipts" | "settings">("pos");
 
@@ -28,13 +28,7 @@ function DesktopShell() {
     return <OnboardingScreen />;
   }
 
-  const needsActivation =
-    user.role !== "admin" &&
-    entitlement &&
-    !entitlement.hasAccess &&
-    entitlement.accessMode === "activation_required";
-
-  if (needsActivation) return <BillingGateScreen />;
+  if (billingLockReason) return <BillingGateScreen reason={billingLockReason} />;
 
   return (
     <div className="h-screen flex flex-col bg-[#06080f] text-white overflow-hidden">
