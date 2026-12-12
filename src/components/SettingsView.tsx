@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from "react";
-import { Building2, CreditCard, ExternalLink, LogOut, RefreshCw, Save } from "lucide-react";
+import { Building2, CreditCard, Download, ExternalLink, LogOut, RefreshCw, Save } from "lucide-react";
 import { apiFetch, openExternalUrl } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
+import {
+  APP_VERSION,
+  checkForAppUpdate,
+  downloadAndInstallUpdate,
+  type UpdateCheckResult,
+} from "../lib/updater";
 
 const CURRENCIES = ["USD", "ZMW", "ZAR", "KES", "NGN", "GBP", "EUR"] as const;
 
@@ -28,6 +34,42 @@ export function SettingsView() {
   const [defaultTaxRate, setDefaultTaxRate] = useState("0");
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updatePct, setUpdatePct] = useState<number | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateMsg, setUpdateMsg] = useState<string | null>(null);
+
+  const handleCheckUpdate = async () => {
+    if (!isOnline) {
+      setUpdateMsg("Connect to the internet to check for updates.");
+      return;
+    }
+    setCheckingUpdate(true);
+    setUpdateMsg(null);
+    const res = await checkForAppUpdate();
+    setCheckingUpdate(false);
+    setUpdateInfo(res);
+    if (res.error) {
+      setUpdateMsg(res.error);
+    } else if (res.available) {
+      setUpdateMsg(`Version ${res.version} is ready to install.`);
+    } else {
+      setUpdateMsg(`You are on the latest version (v${APP_VERSION}).`);
+    }
+  };
+
+  const handleInstallUpdate = async () => {
+    if (!updateInfo?.update || installingUpdate) return;
+    setInstallingUpdate(true);
+    setUpdateMsg("Downloading and installing update...");
+    try {
+      await downloadAndInstallUpdate(updateInfo.update, setUpdatePct);
+    } catch (err: unknown) {
+      setInstallingUpdate(false);
+      setUpdateMsg(err instanceof Error ? err.message : "Update failed. Please try again.");
+    }
+  };
 
   useEffect(() => {
     if (!isOnline) return;
@@ -130,6 +172,39 @@ export function SettingsView() {
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />
             {isSyncing ? "Syncing..." : "Sync Now"}
           </button>
+        </div>
+
+        {/* Software Updates Card */}
+        <div className="rounded-2xl bg-[#0e1320] border border-white/10 p-5 flex items-center justify-between gap-4">
+          <div className="space-y-0.5">
+            <p className="text-sm font-bold text-white">DoneAsap POS v{APP_VERSION}</p>
+            <p className="text-xs text-slate-400">
+              {updateMsg || "Updates install in-place without losing offline sales or login."}
+            </p>
+          </div>
+          {updateInfo?.available && updateInfo.update ? (
+            <button
+              onClick={handleInstallUpdate}
+              disabled={installingUpdate}
+              className="px-4 py-2 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <Download className="w-3.5 h-3.5" />
+              {installingUpdate
+                ? updatePct !== null
+                  ? `Updating ${updatePct}%...`
+                  : "Installing..."
+                : `Install v${updateInfo.version}`}
+            </button>
+          ) : (
+            <button
+              onClick={handleCheckUpdate}
+              disabled={checkingUpdate || !isOnline}
+              className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50 shrink-0"
+            >
+              <RefreshCw className={`w-3.5 h-3.5 ${checkingUpdate ? "animate-spin" : ""}`} />
+              {checkingUpdate ? "Checking..." : "Check for Updates"}
+            </button>
+          )}
         </div>
 
         {/* Shop Identity Form */}

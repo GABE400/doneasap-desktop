@@ -1,6 +1,7 @@
-import { useState } from "react";
-import { BarChart3, Receipt, RefreshCw, Settings, ShoppingCart, Wifi, WifiOff } from "lucide-react";
+import { useEffect, useState } from "react";
+import { BarChart3, Download, Receipt, RefreshCw, Settings, ShoppingCart, Wifi, WifiOff } from "lucide-react";
 import { AuthProvider, useAuth } from "./lib/auth-context";
+import { checkForAppUpdate, downloadAndInstallUpdate, type UpdateCheckResult } from "./lib/updater";
 import { AuthScreen } from "./components/AuthScreen";
 import { OnboardingScreen } from "./components/OnboardingScreen";
 import { BillingGateScreen } from "./components/BillingGateScreen";
@@ -13,6 +14,32 @@ function DesktopShell() {
   const { user, billingLockReason, isLoading, isOnline, isSyncing, pendingCount, triggerSync } =
     useAuth();
   const [tab, setTab] = useState<"pos" | "sales" | "receipts" | "settings">("pos");
+  const [pendingUpdate, setPendingUpdate] = useState<UpdateCheckResult | null>(null);
+  const [installingUpdate, setInstallingUpdate] = useState(false);
+  const [updatePct, setUpdatePct] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!isOnline) return;
+    let cancelled = false;
+    checkForAppUpdate().then((res) => {
+      if (!cancelled && res.available && res.update) {
+        setPendingUpdate(res);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOnline]);
+
+  const handleInstallBannerUpdate = async () => {
+    if (!pendingUpdate?.update || installingUpdate) return;
+    setInstallingUpdate(true);
+    try {
+      await downloadAndInstallUpdate(pendingUpdate.update, setUpdatePct);
+    } catch {
+      setInstallingUpdate(false);
+    }
+  };
 
   if (isLoading) {
     return (
@@ -92,6 +119,29 @@ function DesktopShell() {
           </button>
         </div>
       </header>
+
+      {pendingUpdate?.available && pendingUpdate.update && (
+        <div className="px-5 py-2 bg-yellow-400/15 border-b border-yellow-400/30 flex items-center justify-between gap-3 text-xs no-print">
+          <div className="flex items-center gap-2 text-yellow-200 font-semibold">
+            <Download className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
+            <span>
+              DoneAsap POS v{pendingUpdate.version} is available
+              {pendingUpdate.notes ? ` — ${pendingUpdate.notes}` : ""}
+            </span>
+          </div>
+          <button
+            onClick={handleInstallBannerUpdate}
+            disabled={installingUpdate}
+            className="px-3 py-1 rounded-full bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-[11px] cursor-pointer disabled:opacity-60 shrink-0"
+          >
+            {installingUpdate
+              ? updatePct !== null
+                ? `Updating ${updatePct}%...`
+                : "Installing..."
+              : "Update & Restart"}
+          </button>
+        </div>
+      )}
 
       {tab === "pos" ? (
         <PosRegister />
