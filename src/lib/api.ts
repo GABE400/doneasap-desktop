@@ -34,7 +34,7 @@ export function getLastNetworkError(): string | null {
   return lastProbeError;
 }
 
-export async function probeServerReachable(timeoutMs = 10000): Promise<boolean> {
+export async function probeServerReachable(timeoutMs = 15000): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     consecutiveProbeFailures = 2;
     lastProbeError = "No network interface connected";
@@ -45,7 +45,8 @@ export async function probeServerReachable(timeoutMs = 10000): Promise<boolean> 
   const tid = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
-    const res = await fetcher(`${API_BASE_URL}/api/auth/me`, {
+    // Probe tiny static CDN file (zero DB/cold-start latency)
+    const res = await fetcher(`${API_BASE_URL}/downloads/latest.json`, {
       method: "GET",
       signal: controller.signal,
     });
@@ -132,7 +133,7 @@ export async function apiFetch<T = any>(
     : `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 
   const controller = new AbortController();
-  const timeoutId = setTimeout(() => controller.abort(), 10000);
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
 
   try {
     const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
