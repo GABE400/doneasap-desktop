@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import { ArrowRight, Eye, EyeOff, Lock, Mail, User, Building2, WifiOff, CheckCircle2 } from "lucide-react";
-import { apiFetch, openExternalUrl } from "../lib/api";
+import { ArrowRight, Eye, EyeOff, Globe, KeyRound, Lock, Mail, User, Building2, WifiOff, CheckCircle2 } from "lucide-react";
+import { API_BASE_URL, apiFetch, openExternalUrl } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 
 export function AuthScreen() {
-  const { login, signup } = useAuth();
+  const { login, loginWithToken, signup } = useAuth();
   const [mode, setMode] = useState<"login" | "signup" | "forgot">("login");
   const [name, setName] = useState("");
   const [companyName, setCompanyName] = useState("");
@@ -12,9 +12,29 @@ export function AuthScreen() {
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
   const [acceptedTerms, setAcceptedTerms] = useState(true);
+  const [showCodeBox, setShowCodeBox] = useState(false);
+  const [handoffCode, setHandoffCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
+
+  const handleBrowserSignIn = async () => {
+    setError(null);
+    setInfo("Opened doneasap.app in your browser. If you're already logged in there, this app will connect automatically.");
+    await openExternalUrl(`${API_BASE_URL}/desktop-auth`);
+  };
+
+  const handleCodeSignIn = async () => {
+    if (!handoffCode.trim()) return;
+    setError(null);
+    setInfo(null);
+    setBusy(true);
+    const res = await loginWithToken(handoffCode.trim());
+    setBusy(false);
+    if (!res.ok) {
+      setError(res.error || "Invalid or expired sign-in code.");
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -187,18 +207,56 @@ export function AuthScreen() {
           )}
 
           {mode === "login" && (
-            <div className="text-right">
+            <div className="space-y-2 pt-1">
+              <div className="flex items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setShowCodeBox((v) => !v)}
+                  className="text-xs font-semibold text-slate-400 hover:text-white flex items-center gap-1 cursor-pointer"
+                >
+                  <KeyRound className="w-3 h-3" />
+                  <span>{showCodeBox ? "Hide sign-in code" : "Have a sign-in code?"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMode("forgot");
+                    setError(null);
+                    setInfo(null);
+                  }}
+                  className="text-xs font-semibold text-yellow-400 hover:underline cursor-pointer"
+                >
+                  Forgot password?
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => {
-                  setMode("forgot");
-                  setError(null);
-                  setInfo(null);
-                }}
-                className="text-xs font-semibold text-yellow-400 hover:underline cursor-pointer"
+                onClick={handleBrowserSignIn}
+                className="w-full py-2.5 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-xs font-bold text-white flex items-center justify-center gap-2 cursor-pointer transition"
               >
-                Forgot password?
+                <Globe className="w-3.5 h-3.5 text-yellow-400" />
+                <span>Continue with Browser (doneasap.app)</span>
               </button>
+
+              {showCodeBox && (
+                <div className="flex gap-2 pt-1">
+                  <input
+                    value={handoffCode}
+                    onChange={(e) => setHandoffCode(e.target.value)}
+                    placeholder="Paste code from doneasap.app/desktop-auth"
+                    className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleCodeSignIn}
+                    disabled={busy || !handoffCode.trim()}
+                    className="px-3 py-2 rounded-xl bg-yellow-400 text-slate-950 font-extrabold text-xs cursor-pointer disabled:opacity-50"
+                  >
+                    Connect
+                  </button>
+                </div>
+              )}
             </div>
           )}
 

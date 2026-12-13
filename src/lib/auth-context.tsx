@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
-import { apiFetch, getStoredToken, saveStoredToken } from "./api";
+import { getCurrent as getCurrentDeepLinks, onOpenUrl } from "@tauri-apps/plugin-deep-link";
+import { apiFetch, getStoredToken, isTauriRuntime, saveStoredToken } from "./api";
 import { clearLocalUserData, countPendingMutations, getSyncMeta, setSyncMeta } from "./db";
 import { syncWithServer, type SyncRunSummary } from "./sync";
 
@@ -89,6 +90,7 @@ interface AuthContextValue {
   lastSyncedAt: string | null;
   syncVersion: number;
   login: (email: string, password: string) => Promise<{ ok: boolean; error?: string }>;
+  loginWithToken: (sessionToken: string) => Promise<{ ok: boolean; error?: string }>;
   signup: (params: {
     name: string;
     email: string;
@@ -205,10 +207,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
   }, [isSyncing, refreshBilling, refreshSettingsCurrency]);
 
-  // Offline-first cold boot
+  // Instant offline-first cold boot (never block UI spinner on slow network calls)
   useEffect(() => {
     let active = true;
     (async () => {
+      let hydratedFromCache = false;
       try {
         const token = getStoredToken();
         if (token) {
@@ -226,11 +229,16 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           if (active && lastClockMs > 0 && nowMs + CLOCK_ROLLBACK_TOLERANCE_MS < lastClockMs) {
             setClockTampered(true);
           } else if (nowMs > lastClockMs) {
-            await setSyncMeta("last_seen_clock_ms", String(nowMs)).catch(() => {});
+            setSyncMeta("last_seen_clock_ms", String(nowMs)).catch(() => {});
           }
           if (active && cachedUserRaw) {
             try {
-              setUser(JSON.parse(cachedUserRaw) as DesktopUser);
+              const parsed = JSON.parse(cachedUserRaw) as DesktopUser;
+              setUser(parsed);
+              if (!cachedCurrency && parsed.baseCurrency) {
+                setBaseCurrency(parsed.baseCurrency.toUpperCase());
+              }
+              hydratedFromCache = true;
             } catch {}
           }
           if (active && cachedEntRaw) {
@@ -239,12 +247,23 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             } catch {}
           }
 
+          // Open UI immediately from local SQLite cache (~50ms) instead of blocking on network
+          if (active && hydratedFromCache) {
+            refreshLocalCounters().catch(() => {});
+            setIsLoading(false);
+          }
+
+          // Refresh session, billing, currency, and POS sync in the background
           const me = await apiFetch<{ user: DesktopUser | null }>("/api/auth/me");
           if (active && me.ok && me.data?.user) {
             setUser(me.data.user);
+            if (me.data.user.baseCurrency) {
+              updateBaseCurrency(me.data.user.baseCurrency).catch(() => {});
+            }
             await setSyncMeta("cached_user_json", JSON.stringify(me.data.user)).catch(() => {});
-            await refreshBilling();
-            await triggerSync();
+            // Run billing + settings + POS sync in parallel without blocking UI
+            Promise.all([refreshBilling(), refreshSettingsCurrency()]).catch(() => {});
+            triggerSync().catch(() => {});
           } else if (active && (me.status === 401 || (me.ok && me.data?.user === null))) {
             saveStoredToken(null);
             await clearLocalUserData();
@@ -254,7 +273,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         }
       } finally {
         if (active) {
-          await refreshLocalCounters();
+          refreshLocalCounters().catch(() => {});
           setIsLoading(false);
         }
       }
@@ -291,11 +310,38 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
     saveStoredToken(res.data.sessionToken);
     setUser(res.data.user);
+    if (res.data.user.baseCurrency) {
+      updateBaseCurrency(res.data.user.baseCurrency).catch(() => {});
+    }
     await setSyncMeta("cached_user_json", JSON.stringify(res.data.user)).catch(() => {});
-    await refreshBilling();
-    await triggerSync();
+    await Promise.all([refreshBilling(), refreshSettingsCurrency()]);
+    triggerSync().catch(() => {});
     return { ok: true };
   };
+
+  const loginWithToken = useCallback(
+    async (sessionToken: string) => {
+      const cleanToken = sessionToken.trim();
+      if (!cleanToken) {
+        return { ok: false, error: "Invalid sign-in token." };
+      }
+      saveStoredToken(cleanToken);
+      const me = await apiFetch<{ user: DesktopUser | null }>("/api/auth/me");
+      if (!me.ok || !me.data?.user) {
+        saveStoredToken(null);
+        return { ok: false, error: me.error || "Sign-in code expired or invalid." };
+      }
+      setUser(me.data.user);
+      if (me.data.user.baseCurrency) {
+        updateBaseCurrency(me.data.user.baseCurrency).catch(() => {});
+      }
+      await setSyncMeta("cached_user_json", JSON.stringify(me.data.user)).catch(() => {});
+      await Promise.all([refreshBilling(), refreshSettingsCurrency()]);
+      triggerSync().catch(() => {});
+      return { ok: true };
+    },
+    [refreshBilling, refreshSettingsCurrency, triggerSync, updateBaseCurrency]
+  );
 
   const signup = async (params: {
     name: string;
@@ -314,8 +360,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     saveStoredToken(res.data.sessionToken);
     setUser(res.data.user);
     await setSyncMeta("cached_user_json", JSON.stringify(res.data.user)).catch(() => {});
-    await refreshBilling();
-    await triggerSync();
+    await Promise.all([refreshBilling(), refreshSettingsCurrency()]);
+    triggerSync().catch(() => {});
     return { ok: true };
   };
 
@@ -328,6 +374,41 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setPendingCount(0);
     setLastSyncedAt(null);
   };
+
+  // Listen for doneasap://auth?token=... deep links from 1-click Browser SSO
+  useEffect(() => {
+    if (!isTauriRuntime()) return;
+    let unlisten: (() => void) | null = null;
+
+    const handleUrls = (urls: string[] | null) => {
+      if (!urls || urls.length === 0) return;
+      for (const raw of urls) {
+        try {
+          const parsed = new URL(raw);
+          if (parsed.protocol === "doneasap:" && (parsed.hostname === "auth" || parsed.pathname === "/auth")) {
+            const token = parsed.searchParams.get("token");
+            if (token) {
+              loginWithToken(token).catch(() => {});
+              break;
+            }
+          }
+        } catch {
+          // ignore malformed URL
+        }
+      }
+    };
+
+    getCurrentDeepLinks().then(handleUrls).catch(() => {});
+    onOpenUrl((urls) => handleUrls(urls))
+      .then((fn) => {
+        unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [loginWithToken]);
 
   const billingLockReason = evaluateBillingLock(user, entitlement, clockTampered);
 
@@ -345,6 +426,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         lastSyncedAt,
         syncVersion,
         login,
+        loginWithToken,
         signup,
         logout,
         refreshUser,

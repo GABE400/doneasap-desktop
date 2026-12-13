@@ -64,12 +64,17 @@ export async function apiFetch<T = any>(
     ? path
     : `${API_BASE_URL}${path.startsWith("/") ? path : `/${path}`}`;
 
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 10000);
+
   try {
     const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
     const res = await fetcher(url, {
       ...rest,
       headers,
+      signal: rest.signal || controller.signal,
     });
+    clearTimeout(timeoutId);
     const data = (await res.json().catch(() => ({}))) as T & { error?: string };
     return {
       ok: res.ok,
@@ -78,11 +83,17 @@ export async function apiFetch<T = any>(
       error: !res.ok ? data?.error || `Request failed (${res.status})` : undefined,
     };
   } catch (err: unknown) {
+    clearTimeout(timeoutId);
+    const isAbort = err instanceof Error && err.name === "AbortError";
     return {
       ok: false,
       status: 0,
       data: {} as T,
-      error: err instanceof Error ? err.message : "Network unavailable",
+      error: isAbort
+        ? "Connection timed out — continuing offline"
+        : err instanceof Error
+        ? err.message
+        : "Network unavailable",
     };
   }
 }
