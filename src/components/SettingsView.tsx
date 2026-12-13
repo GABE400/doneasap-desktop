@@ -166,7 +166,7 @@ export function SettingsView() {
           </div>
           <button
             onClick={() => triggerSync()}
-            disabled={!isOnline || isSyncing}
+            disabled={isSyncing}
             className="px-4 py-2 rounded-xl bg-white/10 hover:bg-white/15 text-white font-bold text-xs flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3.5 h-3.5 ${isSyncing ? "animate-spin" : ""}`} />

@@ -306,22 +306,22 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const unsubNet = onNetworkStatusChange(applyStatus);
 
     const onOnline = () => {
-      probeServerReachable(4000).catch(() => {});
+      probeServerReachable(10000).catch(() => {});
     };
     const onOffline = () => applyStatus(false);
     const onFocus = () => {
-      probeServerReachable(4000).catch(() => {});
+      probeServerReachable(10000).catch(() => {});
     };
 
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
     window.addEventListener("focus", onFocus);
 
-    // Periodic lightweight reachability check every 12s
-    probeServerReachable(4000).catch(() => {});
+    // Periodic lightweight reachability check every 15s (uses GET /api/auth/me with 10s timeout)
+    probeServerReachable(10000).catch(() => {});
     const intervalId = setInterval(() => {
-      probeServerReachable(4000).catch(() => {});
-    }, 12000);
+      probeServerReachable(10000).catch(() => {});
+    }, 15000);
 
     return () => {
       unsubNet();

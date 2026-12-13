@@ -105,7 +105,7 @@ function DesktopShell() {
 
           <button
             onClick={() => triggerSync()}
-            disabled={!isOnline || isSyncing}
+            disabled={isSyncing}
             className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-200 flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
             <RefreshCw className={`w-3 h-3 ${isSyncing ? "animate-spin" : ""}`} />

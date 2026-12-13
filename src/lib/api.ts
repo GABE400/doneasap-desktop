@@ -27,22 +27,40 @@ export function notifyNetworkStatus(online: boolean): void {
   }
 }
 
-export async function probeServerReachable(timeoutMs = 4000): Promise<boolean> {
+let consecutiveProbeFailures = 0;
+
+export async function probeServerReachable(timeoutMs = 10000): Promise<boolean> {
+  if (typeof navigator !== "undefined" && navigator.onLine === false) {
+    consecutiveProbeFailures = 2;
+    notifyNetworkStatus(false);
+    return false;
+  }
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
-    const res = await fetcher(`${API_BASE_URL}/downloads/latest.json`, {
-      method: "HEAD",
+    const res = await fetcher(`${API_BASE_URL}/api/auth/me`, {
+      method: "GET",
       signal: controller.signal,
     });
     clearTimeout(tid);
     const reachable = res.status > 0;
-    notifyNetworkStatus(reachable);
-    return reachable;
+    if (reachable) {
+      consecutiveProbeFailures = 0;
+      notifyNetworkStatus(true);
+      return true;
+    }
+    consecutiveProbeFailures += 1;
+    if (consecutiveProbeFailures >= 2) {
+      notifyNetworkStatus(false);
+    }
+    return false;
   } catch {
     clearTimeout(tid);
-    notifyNetworkStatus(false);
+    consecutiveProbeFailures += 1;
+    if (consecutiveProbeFailures >= 2) {
+      notifyNetworkStatus(false);
+    }
     return false;
   }
 }
