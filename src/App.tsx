@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { BarChart3, Download, Receipt, RefreshCw, Settings, ShoppingCart, Wifi, WifiOff } from "lucide-react";
 import { AuthProvider, useAuth } from "./lib/auth-context";
+import { getLastNetworkError } from "./lib/api";
 import { checkForAppUpdate, downloadAndInstallUpdate, type UpdateCheckResult } from "./lib/updater";
 import { AuthScreen } from "./components/AuthScreen";
 import { OnboardingScreen } from "./components/OnboardingScreen";
@@ -93,6 +94,7 @@ function DesktopShell() {
 
         <div className="flex items-center gap-2.5">
           <span
+            title={isOnline ? "Connected to doneasap.app" : getLastNetworkError() || "Offline mode"}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${
               isOnline
                 ? "bg-emerald-500/10 text-emerald-300 border-emerald-500/30"

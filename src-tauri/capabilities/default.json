@@ -16,9 +16,14 @@
     {
       "identifier": "http:default",
       "allow": [
-        { "url": "https://doneasap.app/**" },
-        { "url": "http://localhost:3000/**" },
-        { "url": "http://127.0.0.1:3000/**" }
+        { "url": "https://doneasap.app" },
+        { "url": "https://doneasap.app/*" },
+        { "url": "https://*.doneasap.app" },
+        { "url": "https://*.doneasap.app/*" },
+        { "url": "http://localhost:3000" },
+        { "url": "http://localhost:3000/*" },
+        { "url": "http://127.0.0.1:3000" },
+        { "url": "http://127.0.0.1:3000/*" }
       ]
     }
   ]

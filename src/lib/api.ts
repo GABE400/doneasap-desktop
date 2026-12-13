@@ -28,10 +28,16 @@ export function notifyNetworkStatus(online: boolean): void {
 }
 
 let consecutiveProbeFailures = 0;
+let lastProbeError: string | null = null;
+
+export function getLastNetworkError(): string | null {
+  return lastProbeError;
+}
 
 export async function probeServerReachable(timeoutMs = 10000): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.onLine === false) {
     consecutiveProbeFailures = 2;
+    lastProbeError = "No network interface connected";
     notifyNetworkStatus(false);
     return false;
   }
@@ -47,16 +53,19 @@ export async function probeServerReachable(timeoutMs = 10000): Promise<boolean> 
     const reachable = res.status > 0;
     if (reachable) {
       consecutiveProbeFailures = 0;
+      lastProbeError = null;
       notifyNetworkStatus(true);
       return true;
     }
     consecutiveProbeFailures += 1;
+    lastProbeError = `HTTP ${res.status}`;
     if (consecutiveProbeFailures >= 2) {
       notifyNetworkStatus(false);
     }
     return false;
-  } catch {
+  } catch (err: unknown) {
     clearTimeout(tid);
+    lastProbeError = err instanceof Error ? err.message : String(err);
     consecutiveProbeFailures += 1;
     if (consecutiveProbeFailures >= 2) {
       notifyNetworkStatus(false);
@@ -143,17 +152,20 @@ export async function apiFetch<T = any>(
     };
   } catch (err: unknown) {
     clearTimeout(timeoutId);
-    notifyNetworkStatus(false);
+    const msg = err instanceof Error ? err.message : String(err);
+    lastProbeError = msg;
     const isAbort = err instanceof Error && err.name === "AbortError";
+    // Only flip offline on real connectivity failures (not permission/parse issues)
+    if (!msg.toLowerCase().includes("scope") && !msg.toLowerCase().includes("not allowed")) {
+      notifyNetworkStatus(false);
+    }
     return {
       ok: false,
       status: 0,
       data: {} as T,
       error: isAbort
         ? "Connection timed out — continuing offline"
-        : err instanceof Error
-        ? err.message
-        : "Network unavailable",
+        : msg || "Network unavailable",
     };
   }
 }
