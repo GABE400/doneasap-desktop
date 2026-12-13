@@ -50,31 +50,74 @@ function buildOfflineReceiptHtml(r: ReceiptPayload): string {
         )} ${r.amount.toLocaleString()}</td></tr>`;
 
   return `<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8" /><title>Receipt ${escapeHtml(r.receiptNumber)}</title></head>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:460px;margin:24px auto;padding:24px;color:#111827;border:1px solid #e5e7eb;border-radius:16px;">
-  <div style="text-align:center;border-bottom:2px dashed #d1d5db;padding-bottom:14px;margin-bottom:14px;">
-    <div style="font-size:18px;font-weight:900;">${escapeHtml(r.orgName || "DoneAsap Shop")}</div>
-    <div style="font-family:monospace;font-size:13px;color:#4b5563;margin-top:4px;">${escapeHtml(
-      r.receiptNumber
-    )}</div>
-    <div style="font-size:11px;color:#6b7280;">${escapeHtml(
-      new Date(r.createdAt).toLocaleString()
-    )}</div>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Receipt ${escapeHtml(r.receiptNumber)}</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: flex;
+      align-items: flex-start;
+      justify-content: center;
+      padding: 32px 16px;
+      background: #f3f4f6;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      color: #111827;
+    }
+    .receipt-card {
+      width: 100%;
+      max-width: 380px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e5e7eb;
+      border-radius: 16px;
+      padding: 24px;
+      box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08);
+    }
+    @media print {
+      @page { margin: 8mm auto; }
+      body { background: #ffffff; padding: 0; display: block; }
+      .receipt-card {
+        width: 80mm;
+        max-width: 100%;
+        margin: 0 auto;
+        border: none;
+        border-radius: 0;
+        box-shadow: none;
+        padding: 4mm;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="receipt-card">
+    <div style="text-align:center;border-bottom:2px dashed #d1d5db;padding-bottom:14px;margin-bottom:14px;">
+      <div style="font-size:18px;font-weight:900;letter-spacing:-0.01em;">${escapeHtml(r.orgName || "DoneAsap Shop")}</div>
+      <div style="font-family:monospace;font-size:13px;color:#4b5563;margin-top:4px;">${escapeHtml(
+        r.receiptNumber
+      )}</div>
+      <div style="font-size:11px;color:#6b7280;margin-top:2px;">${escapeHtml(
+        new Date(r.createdAt).toLocaleString()
+      )}</div>
+    </div>
+    <div style="text-align:center;font-size:12px;color:#374151;margin-bottom:14px;line-height:1.6;">
+      <div>Customer: <strong>${escapeHtml(r.clientName)}</strong></div>
+      <div>Payment Method: <strong>${escapeHtml(r.rail)}</strong></div>
+    </div>
+    <table style="width:100%;border-collapse:collapse;font-size:13px;">
+      <thead><tr><th style="text-align:left;padding-bottom:6px;border-bottom:2px solid #111827;">Item</th><th style="text-align:center;padding-bottom:6px;border-bottom:2px solid #111827;">Qty</th><th style="text-align:right;padding-bottom:6px;border-bottom:2px solid #111827;">Total</th></tr></thead>
+      <tbody>${rows}</tbody>
+    </table>
+    <div style="display:flex;justify-content:space-between;align-items:center;font-size:16px;font-weight:900;margin-top:16px;padding-top:10px;border-top:2px solid #111827;">
+      <span>TOTAL PAID</span>
+      <span>${escapeHtml(r.currency)} ${r.amount.toLocaleString()}</span>
+    </div>
+    <p style="text-align:center;font-size:11px;color:#6b7280;margin:20px 0 0;">Thank you for your business · Issued via DoneAsap POS</p>
   </div>
-  <div style="font-size:13px;margin-bottom:12px;">
-    <div>Customer: <strong>${escapeHtml(r.clientName)}</strong></div>
-    <div>Payment Method: <strong>${escapeHtml(r.rail)}</strong></div>
-  </div>
-  <table style="width:100%;border-collapse:collapse;font-size:13px;">
-    <thead><tr><th style="text-align:left;padding-bottom:6px;border-bottom:2px solid #111827;">Item</th><th style="text-align:center;padding-bottom:6px;border-bottom:2px solid #111827;">Qty</th><th style="text-align:right;padding-bottom:6px;border-bottom:2px solid #111827;">Total</th></tr></thead>
-    <tbody>${rows}</tbody>
-  </table>
-  <div style="display:flex;justify-content:space-between;font-size:16px;font-weight:900;margin-top:16px;padding-top:10px;border-top:2px solid #111827;">
-    <span>TOTAL PAID</span>
-    <span>${escapeHtml(r.currency)} ${r.amount.toLocaleString()}</span>
-  </div>
-  <p style="text-align:center;font-size:11px;color:#6b7280;margin-top:20px;">Thank you for your business · Issued via DoneAsap POS</p>
 </body>
 </html>`;
 }
@@ -183,8 +226,11 @@ export function ReceiptActionModal({
           </button>
         </div>
 
-        {/* Printable 80mm Receipt Card */}
-        <div id="printable-receipt" className="bg-white text-slate-950 rounded-2xl p-5 space-y-3">
+        {/* Printable 80mm Receipt Card (Centered) */}
+        <div
+          id="printable-receipt"
+          className="w-full max-w-[340px] mx-auto bg-white text-slate-950 rounded-2xl p-5 space-y-3 shadow-lg"
+        >
           <div className="text-center border-b border-dashed border-slate-300 pb-3">
             <p className="text-base font-black">{receipt.orgName || "DoneAsap Shop"}</p>
             <p className="text-xs font-mono text-slate-600">{receipt.receiptNumber}</p>
@@ -192,12 +238,12 @@ export function ReceiptActionModal({
               {new Date(receipt.createdAt).toLocaleString()}
             </p>
           </div>
-          <div className="text-xs space-y-0.5">
+          <div className="text-xs text-center space-y-0.5 text-slate-700">
             <p>
-              Customer: <strong>{receipt.clientName}</strong>
+              Customer: <strong className="text-slate-950">{receipt.clientName}</strong>
             </p>
             <p>
-              Payment: <strong>{receipt.rail}</strong>
+              Payment: <strong className="text-slate-950">{receipt.rail}</strong>
             </p>
           </div>
           <div className="border-t border-b border-dashed border-slate-300 py-2 space-y-1 text-xs">

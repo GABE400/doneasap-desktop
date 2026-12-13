@@ -21,6 +21,9 @@ textarea {
 }
 
 @media print {
+  @page {
+    margin: 8mm auto;
+  }
   body * {
     visibility: hidden;
   }
@@ -30,12 +33,15 @@ textarea {
   }
   #printable-receipt {
     position: fixed;
-    left: 0;
+    left: 50%;
     top: 0;
+    transform: translateX(-50%);
     width: 80mm;
+    max-width: 100%;
+    margin: 0 auto !important;
     background: #ffffff !important;
     color: #000000 !important;
-    padding: 12px !important;
+    padding: 14px !important;
     box-shadow: none !important;
     border: none !important;
   }
