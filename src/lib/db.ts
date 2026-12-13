@@ -43,66 +43,72 @@ export interface PendingMutationRow {
   last_error: string | null;
 }
 
-let dbPromise: Promise<Database> | null = null;
+let dbPromise: Promise<Database | null> | null = null;
 
 async function getSqliteDb(): Promise<Database | null> {
   if (!isTauriRuntime()) return null;
   if (!dbPromise) {
     dbPromise = (async () => {
-      const db = await Database.load("sqlite:doneasap_pos.db");
-      await db.execute(`
-        CREATE TABLE IF NOT EXISTS sync_meta (
-          key TEXT PRIMARY KEY NOT NULL,
-          value TEXT
-        );
-      `);
-      await db.execute(`
-        CREATE TABLE IF NOT EXISTS products (
-          id TEXT PRIMARY KEY NOT NULL,
-          sku TEXT,
-          name TEXT NOT NULL,
-          category TEXT,
-          unit_price REAL NOT NULL DEFAULT 0,
-          currency TEXT NOT NULL DEFAULT 'USD',
-          track_inventory INTEGER NOT NULL DEFAULT 1,
-          stock_quantity INTEGER NOT NULL DEFAULT 0,
-          low_stock_threshold INTEGER NOT NULL DEFAULT 5,
-          unit_label TEXT,
-          updated_at TEXT
-        );
-      `);
-      await db.execute(`
-        CREATE TABLE IF NOT EXISTS clients (
-          id TEXT PRIMARY KEY NOT NULL,
-          name TEXT NOT NULL,
-          email TEXT,
-          phone TEXT
-        );
-      `);
-      await db.execute(`
-        CREATE TABLE IF NOT EXISTS receipts (
-          id TEXT PRIMARY KEY NOT NULL,
-          receipt_number TEXT NOT NULL,
-          client_name TEXT NOT NULL,
-          amount REAL NOT NULL DEFAULT 0,
-          currency TEXT NOT NULL DEFAULT 'USD',
-          rail TEXT,
-          status TEXT,
-          items_json TEXT,
-          created_at TEXT NOT NULL
-        );
-      `);
-      await db.execute(`
-        CREATE TABLE IF NOT EXISTS pending_mutations (
-          client_mutation_id TEXT PRIMARY KEY NOT NULL,
-          entity TEXT NOT NULL,
-          operation TEXT NOT NULL,
-          payload_json TEXT NOT NULL,
-          created_at TEXT NOT NULL,
-          last_error TEXT
-        );
-      `);
-      return db;
+      try {
+        const db = await Database.load("sqlite:doneasap_pos.db");
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS sync_meta (
+            key TEXT PRIMARY KEY NOT NULL,
+            value TEXT
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS products (
+            id TEXT PRIMARY KEY NOT NULL,
+            sku TEXT,
+            name TEXT NOT NULL,
+            category TEXT,
+            unit_price REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            track_inventory INTEGER NOT NULL DEFAULT 1,
+            stock_quantity INTEGER NOT NULL DEFAULT 0,
+            low_stock_threshold INTEGER NOT NULL DEFAULT 5,
+            unit_label TEXT,
+            updated_at TEXT
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS clients (
+            id TEXT PRIMARY KEY NOT NULL,
+            name TEXT NOT NULL,
+            email TEXT,
+            phone TEXT
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS receipts (
+            id TEXT PRIMARY KEY NOT NULL,
+            receipt_number TEXT NOT NULL,
+            client_name TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            rail TEXT,
+            status TEXT,
+            items_json TEXT,
+            created_at TEXT NOT NULL
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS pending_mutations (
+            client_mutation_id TEXT PRIMARY KEY NOT NULL,
+            entity TEXT NOT NULL,
+            operation TEXT NOT NULL,
+            payload_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            last_error TEXT
+          );
+        `);
+        return db;
+      } catch (err) {
+        console.error("[SQLite] Failed to initialize sqlite:doneasap_pos.db:", err);
+        dbPromise = null;
+        return null;
+      }
     })();
   }
   return dbPromise;

@@ -1,6 +1,13 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from "react";
 import { getCurrent as getCurrentDeepLinks, onOpenUrl } from "@tauri-apps/plugin-deep-link";
-import { apiFetch, getStoredToken, isTauriRuntime, saveStoredToken } from "./api";
+import {
+  apiFetch,
+  getStoredToken,
+  isTauriRuntime,
+  onNetworkStatusChange,
+  probeServerReachable,
+  saveStoredToken,
+} from "./api";
 import { clearLocalUserData, countPendingMutations, getSyncMeta, setSyncMeta } from "./db";
 import { syncWithServer, type SyncRunSummary } from "./sync";
 
@@ -284,18 +291,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Online / Offline listener with auto-sync on reconnect
+  // Real online / offline detection (WebView2 navigator.onLine stays true with virtual adapters)
   useEffect(() => {
-    const onOnline = () => {
-      setIsOnline(true);
-      if (user) triggerSync().catch(() => {});
+    let wasOnline = typeof navigator !== "undefined" ? navigator.onLine : true;
+
+    const applyStatus = (nextOnline: boolean) => {
+      setIsOnline(nextOnline);
+      if (nextOnline && !wasOnline && user) {
+        triggerSync().catch(() => {});
+      }
+      wasOnline = nextOnline;
     };
-    const onOffline = () => setIsOnline(false);
+
+    const unsubNet = onNetworkStatusChange(applyStatus);
+
+    const onOnline = () => {
+      probeServerReachable(4000).catch(() => {});
+    };
+    const onOffline = () => applyStatus(false);
+    const onFocus = () => {
+      probeServerReachable(4000).catch(() => {});
+    };
+
     window.addEventListener("online", onOnline);
     window.addEventListener("offline", onOffline);
+    window.addEventListener("focus", onFocus);
+
+    // Periodic lightweight reachability check every 12s
+    probeServerReachable(4000).catch(() => {});
+    const intervalId = setInterval(() => {
+      probeServerReachable(4000).catch(() => {});
+    }, 12000);
+
     return () => {
+      unsubNet();
+      clearInterval(intervalId);
       window.removeEventListener("online", onOnline);
       window.removeEventListener("offline", onOffline);
+      window.removeEventListener("focus", onFocus);
     };
   }, [user, triggerSync]);
 

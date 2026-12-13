@@ -7,6 +7,46 @@ export const API_BASE_URL = (
 
 const TOKEN_KEY = "doneasap_desktop_token";
 
+type NetworkListener = (online: boolean) => void;
+const networkListeners = new Set<NetworkListener>();
+
+export function onNetworkStatusChange(listener: NetworkListener): () => void {
+  networkListeners.add(listener);
+  return () => {
+    networkListeners.delete(listener);
+  };
+}
+
+export function notifyNetworkStatus(online: boolean): void {
+  for (const fn of networkListeners) {
+    try {
+      fn(online);
+    } catch {
+      // ignore listener errors
+    }
+  }
+}
+
+export async function probeServerReachable(timeoutMs = 4000): Promise<boolean> {
+  const controller = new AbortController();
+  const tid = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const fetcher = isTauriRuntime() ? tauriFetch : window.fetch;
+    const res = await fetcher(`${API_BASE_URL}/downloads/latest.json`, {
+      method: "HEAD",
+      signal: controller.signal,
+    });
+    clearTimeout(tid);
+    const reachable = res.status > 0;
+    notifyNetworkStatus(reachable);
+    return reachable;
+  } catch {
+    clearTimeout(tid);
+    notifyNetworkStatus(false);
+    return false;
+  }
+}
+
 export function isTauriRuntime(): boolean {
   return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
 }
@@ -75,6 +115,7 @@ export async function apiFetch<T = any>(
       signal: rest.signal || controller.signal,
     });
     clearTimeout(timeoutId);
+    notifyNetworkStatus(true);
     const data = (await res.json().catch(() => ({}))) as T & { error?: string };
     return {
       ok: res.ok,
@@ -84,6 +125,7 @@ export async function apiFetch<T = any>(
     };
   } catch (err: unknown) {
     clearTimeout(timeoutId);
+    notifyNetworkStatus(false);
     const isAbort = err instanceof Error && err.name === "AbortError";
     return {
       ok: false,

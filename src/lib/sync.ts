@@ -5,6 +5,8 @@ import {
   decrementLocalProductStock,
   deleteLocalReceipt,
   getSyncMeta,
+  listLocalProducts,
+  listLocalReceipts,
   listPendingMutations,
   removePendingMutation,
   setSyncMeta,
@@ -183,12 +185,25 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
   }
 
   const lastPullAt = await getSyncMeta("last_synced_at");
-  const pullPath = lastPullAt
-    ? `/api/sync/pull?since=${encodeURIComponent(lastPullAt)}`
-    : "/api/sync/pull";
+  // If local SQLite has no cached products or receipts yet, force a full pull (ignore `since`)
+  const [existingProducts, existingReceipts] = await Promise.all([
+    listLocalProducts().catch(() => []),
+    listLocalReceipts(1).catch(() => []),
+  ]);
+  const shouldForceFullPull = existingProducts.length === 0 && existingReceipts.length === 0;
+  const pullPath =
+    lastPullAt && !shouldForceFullPull
+      ? `/api/sync/pull?since=${encodeURIComponent(lastPullAt)}`
+      : "/api/sync/pull";
 
   const pullRes = await apiFetch<{
     serverTime: string;
+    organization?: { currency?: string | null; name?: string | null };
+    data?: {
+      clients?: any[];
+      products?: any[];
+      receipts?: any[];
+    };
     clients?: any[];
     products?: any[];
     receipts?: any[];
@@ -205,9 +220,17 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
     };
   }
 
-  const pulledProducts = pullRes.data.products || [];
-  const pulledClients = pullRes.data.clients || [];
-  const pulledReceipts = pullRes.data.receipts || [];
+  // /api/sync/pull returns records nested under `data: { products, clients, receipts }`
+  const pullPayload = pullRes.data.data || pullRes.data;
+  const pulledProducts = pullPayload.products || [];
+  const pulledClients = pullPayload.clients || [];
+  const pulledReceipts = pullPayload.receipts || [];
+
+  if (pullRes.data.organization?.currency) {
+    await setSyncMeta("base_currency", String(pullRes.data.organization.currency).toUpperCase()).catch(
+      () => {}
+    );
+  }
 
   for (const p of pulledProducts) {
     await upsertLocalProduct({
