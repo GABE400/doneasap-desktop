@@ -29,9 +29,24 @@
     "targets": "all",
     "createUpdaterArtifacts": true,
     "licenseFile": "license.txt",
+    "publisher": "Techado Tech Limited",
+    "homepage": "https://doneasap.app",
+    "category": "Office",
+    "shortDescription": "Offline-capable shop counter POS terminal for DoneAsap.",
+    "longDescription": "DoneAsap POS is an offline-first desktop point-of-sale terminal with SQLite sync, 80mm/A4 receipt printing, and seamless DoneAsap CRM integration.",
     "windows": {
       "nsis": {
         "installerIcon": "icons/icon.ico"
+      }
+    },
+    "linux": {
+      "deb": {
+        "section": "office",
+        "priority": "optional",
+        "desktopTemplate": null
+      },
+      "appimage": {
+        "bundleMediaFramework": false
       }
     },
     "icon": [
