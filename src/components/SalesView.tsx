@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { useAuth } from "../lib/auth-context";
 import { listLocalReceipts, type LocalReceipt } from "../lib/db";
+import { openSavedFile, revealSavedFile, saveFileToComputer } from "../lib/download";
 
 type PeriodKey = "today" | "yesterday" | "week" | "month" | "all";
 
@@ -93,7 +94,9 @@ export function SalesView() {
   const { user, baseCurrency, pendingCount, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [period, setPeriod] = useState<PeriodKey>("today");
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<{ text: string; savedPath?: string; isError?: boolean } | null>(
+    null
+  );
 
   useEffect(() => {
     listLocalReceipts(2000)
@@ -202,9 +205,9 @@ export function SalesView() {
 
   const orgName = user?.organizationName || "DoneAsap POS";
 
-  const flashNotice = (msg: string) => {
-    setNotice(msg);
-    setTimeout(() => setNotice(null), 3500);
+  const flashNotice = (text: string, savedPath?: string, isError = false) => {
+    setNotice({ text, savedPath, isError });
+    setTimeout(() => setNotice(null), 8000);
   };
 
   const buildZReportHtml = () => {
@@ -273,22 +276,24 @@ export function SalesView() {
 </html>`;
   };
 
-  const handleDownloadZReport = () => {
+  const handleDownloadZReport = async () => {
     const html = buildZReportHtml();
-    const blob = new Blob([html], { type: "text/html;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
     const stamp = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `DoneAsap-ZReport-${period}-${stamp}.html`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    flashNotice(`Saved Z-Report (${PERIOD_LABELS[period]}) offline.`);
+    const filename = `DoneAsap-ZReport-${period}-${stamp}.html`;
+    const res = await saveFileToComputer(filename, html, "text/html;charset=utf-8");
+    if (!res.ok) {
+      flashNotice(res.error || "Could not save Z-Report.", undefined, true);
+      return;
+    }
+    flashNotice(
+      res.savedPath
+        ? `Saved Z-Report (${PERIOD_LABELS[period]}) to ${res.savedPath}`
+        : `Saved Z-Report (${PERIOD_LABELS[period]}) to Downloads.`,
+      res.savedPath
+    );
   };
 
-  const handleExportCsv = () => {
+  const handleExportCsv = async () => {
     const headers = ["Receipt #", "Date", "Customer", "Payment Method", "Currency", "Amount", "Items"];
     const rows = filtered.map((r) => {
       let itemSummary = "";
@@ -318,17 +323,19 @@ export function SalesView() {
     });
 
     const csv = [headers.join(","), ...rows].join("\r\n");
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
     const stamp = new Date().toISOString().slice(0, 10);
-    a.href = url;
-    a.download = `DoneAsap-Sales-${period}-${stamp}.csv`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-    flashNotice(`Exported ${filtered.length} sales to CSV offline.`);
+    const filename = `DoneAsap-Sales-${period}-${stamp}.csv`;
+    const res = await saveFileToComputer(filename, csv, "text/csv;charset=utf-8");
+    if (!res.ok) {
+      flashNotice(res.error || "Could not export CSV.", undefined, true);
+      return;
+    }
+    flashNotice(
+      res.savedPath
+        ? `Exported ${filtered.length} sales to ${res.savedPath}`
+        : `Exported ${filtered.length} sales to CSV.`,
+      res.savedPath
+    );
   };
 
   const handlePrintZReport = () => {
@@ -396,8 +403,32 @@ export function SalesView() {
       </div>
 
       {notice && (
-        <div className="px-4 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-300 no-print">
-          {notice}
+        <div
+          className={`px-4 py-2.5 rounded-xl border text-xs font-semibold flex flex-wrap items-center justify-between gap-2 no-print ${
+            notice.isError
+              ? "bg-red-500/15 border-red-500/30 text-red-300"
+              : "bg-emerald-500/15 border-emerald-500/30 text-emerald-300"
+          }`}
+        >
+          <span className="break-all">{notice.text}</span>
+          {notice.savedPath && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => openSavedFile(notice.savedPath!)}
+                className="px-2.5 py-1 rounded-lg bg-emerald-400/20 hover:bg-emerald-400/30 text-emerald-200 font-bold text-[11px] cursor-pointer"
+              >
+                Open File
+              </button>
+              <button
+                type="button"
+                onClick={() => revealSavedFile(notice.savedPath!)}
+                className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-slate-200 font-bold text-[11px] cursor-pointer"
+              >
+                Show in Folder
+              </button>
+            </div>
+          )}
         </div>
       )}
 

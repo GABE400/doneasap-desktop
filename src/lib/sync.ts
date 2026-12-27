@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import {
   addPendingMutation,
+  adjustLocalProductStock,
   clearLocalClients,
   countPendingMutations,
   decrementLocalProductStock,
@@ -12,6 +13,7 @@ import {
   purgeNonPosLocalReceipts,
   removePendingMutation,
   setSyncMeta,
+  updateLocalProductFields,
   upsertLocalProduct,
   upsertLocalReceipt,
 } from "./db";
@@ -166,6 +168,85 @@ export async function enqueueOfflineProductCreate(input: {
   return prodId;
 }
 
+export async function enqueueOfflineProductRestock(
+  productId: string,
+  addQty: number
+): Promise<number | null> {
+  const delta = Math.round(Number(addQty || 0));
+  if (!productId || !Number.isFinite(delta) || delta === 0) return null;
+
+  const updated = await adjustLocalProductStock(productId, delta);
+  const now = new Date().toISOString();
+  const mutationId = `mut_stk_${generateUuid()}`;
+
+  await addPendingMutation({
+    client_mutation_id: mutationId,
+    entity: "products",
+    operation: "stock_delta",
+    payload_json: JSON.stringify({
+      id: productId,
+      delta,
+    }),
+    created_at: now,
+    last_error: null,
+  });
+
+  return updated ? updated.stock_quantity : null;
+}
+
+export async function enqueueOfflineProductUpdate(input: {
+  id: string;
+  name: string;
+  sku?: string | null;
+  unitPrice: number;
+  stockQuantity: number;
+  previousStockQuantity: number;
+}): Promise<void> {
+  const now = new Date().toISOString();
+  const cleanStock = Math.max(0, Math.round(Number(input.stockQuantity || 0)));
+  const cleanPrev = Math.max(0, Math.round(Number(input.previousStockQuantity || 0)));
+  const delta = cleanStock - cleanPrev;
+
+  await updateLocalProductFields(input.id, {
+    name: input.name.trim(),
+    sku: input.sku?.trim() || null,
+    unit_price: Number(input.unitPrice || 0),
+    stock_quantity: cleanStock,
+    track_inventory: 1,
+  });
+
+  await addPendingMutation({
+    client_mutation_id: `mut_prdupd_${generateUuid()}`,
+    entity: "products",
+    operation: "update",
+    payload_json: JSON.stringify({
+      id: input.id,
+      name: input.name.trim(),
+      sku: input.sku?.trim() || null,
+      unitPrice: Number(input.unitPrice || 0),
+      trackInventory: true,
+      // Only send absolute stockQuantity if there's no relative delta; otherwise stock_delta below handles it atomically
+      ...(delta === 0 ? { stockQuantity: cleanStock } : {}),
+    }),
+    created_at: now,
+    last_error: null,
+  });
+
+  if (delta !== 0) {
+    await addPendingMutation({
+      client_mutation_id: `mut_stk_${generateUuid()}`,
+      entity: "products",
+      operation: "stock_delta",
+      payload_json: JSON.stringify({
+        id: input.id,
+        delta,
+      }),
+      created_at: new Date(Date.now() + 1).toISOString(),
+      last_error: null,
+    });
+  }
+}
+
 export async function syncWithServer(): Promise<SyncRunSummary> {
   let pushed = 0;
   const pending = await listPendingMutations(50);
@@ -274,16 +355,60 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
     );
   }
 
+  // Protect any still-pending local mutations from being overwritten by older server values
+  const remainingPending = await listPendingMutations(200);
+  const pendingStockDeltaByProduct = new Map<string, number>();
+  const pendingEditedProductIds = new Set<string>();
+
+  for (const m of remainingPending) {
+    try {
+      const payload = JSON.parse(m.payload_json);
+      if (m.entity === "pos_sale" && m.operation === "create" && Array.isArray(payload.items)) {
+        for (const it of payload.items) {
+          const pid = String(it?.productId || it?.product_id || "").trim();
+          const qty = Math.abs(Math.round(Number(it?.quantity ?? it?.qty ?? 0)));
+          if (pid && qty > 0) {
+            pendingStockDeltaByProduct.set(pid, (pendingStockDeltaByProduct.get(pid) || 0) - qty);
+          }
+        }
+      } else if (m.entity === "products" && m.operation === "stock_delta") {
+        const pid = String(payload?.id || "").trim();
+        const delta = Math.round(Number(payload?.delta ?? 0));
+        if (pid && Number.isFinite(delta) && delta !== 0) {
+          pendingStockDeltaByProduct.set(pid, (pendingStockDeltaByProduct.get(pid) || 0) + delta);
+        }
+      } else if (
+        m.entity === "products" &&
+        (m.operation === "create" || m.operation === "update")
+      ) {
+        const pid = String(payload?.id || "").trim();
+        if (pid) pendingEditedProductIds.add(pid);
+      }
+    } catch {
+      // ignore malformed pending mutation JSON
+    }
+  }
+
   for (const p of pulledProducts) {
+    const pid = String(p.id);
+    if (pendingEditedProductIds.has(pid)) {
+      continue;
+    }
+    const serverStock = Number(p.stock_quantity ?? p.stockQuantity ?? 0);
+    const pendingDelta = pendingStockDeltaByProduct.get(pid) || 0;
+    const effectiveStock = Math.max(0, serverStock + pendingDelta);
+    const trackInv =
+      p.track_inventory === false || p.track_inventory === 0 || p.trackInventory === false ? 0 : 1;
+
     await upsertLocalProduct({
-      id: String(p.id),
+      id: pid,
       sku: p.sku || null,
       name: p.name || "Product",
       category: p.category || "General",
       unit_price: Number(p.unit_price ?? p.unitPrice ?? 0),
       currency: String(p.currency || "USD").toUpperCase(),
-      track_inventory: p.track_inventory === false ? 0 : 1,
-      stock_quantity: Number(p.stock_quantity ?? p.stockQuantity ?? 0),
+      track_inventory: trackInv,
+      stock_quantity: effectiveStock,
       low_stock_threshold: Number(p.low_stock_threshold ?? p.lowStockThreshold ?? 5),
       unit_label: p.unit_label || "unit",
       updated_at: p.updated_at || new Date().toISOString(),

@@ -228,24 +228,122 @@ export async function upsertLocalProduct(p: LocalProduct): Promise<void> {
   );
 }
 
-export async function decrementLocalProductStock(productId: string, qty: number): Promise<void> {
+export async function adjustLocalProductStock(
+  productId: string,
+  delta: number
+): Promise<LocalProduct | null> {
+  const cleanDelta = Math.round(Number(delta || 0));
+  if (!Number.isFinite(cleanDelta) || cleanDelta === 0) return null;
   const now = new Date().toISOString();
   const db = await getSqliteDb();
   if (!db) {
-    const list = lsRead<LocalProduct[]>("products", []).map((p) =>
-      p.id === productId && p.track_inventory === 1
-        ? { ...p, stock_quantity: Math.max(0, p.stock_quantity - qty), updated_at: now }
-        : p
-    );
+    let updated: LocalProduct | null = null;
+    const list = lsRead<LocalProduct[]>("products", []).map((p) => {
+      if (p.id !== productId) return p;
+      const shouldAdjust = cleanDelta > 0 || p.track_inventory !== 0;
+      if (!shouldAdjust) return p;
+      updated = {
+        ...p,
+        track_inventory: cleanDelta > 0 ? 1 : p.track_inventory,
+        stock_quantity: Math.max(0, Number(p.stock_quantity || 0) + cleanDelta),
+        updated_at: now,
+      };
+      return updated;
+    });
     lsWrite("products", list);
-    return;
+    return updated;
   }
-  await db.execute(
-    `UPDATE products
-     SET stock_quantity = MAX(0, stock_quantity - $1), updated_at = $2
-     WHERE id = $3 AND track_inventory = 1`,
-    [qty, now, productId]
+
+  if (cleanDelta > 0) {
+    await db.execute(
+      `UPDATE products
+       SET stock_quantity = MAX(0, COALESCE(stock_quantity, 0) + $1),
+           track_inventory = 1,
+           updated_at = $2
+       WHERE id = $3`,
+      [cleanDelta, now, productId]
+    );
+  } else {
+    await db.execute(
+      `UPDATE products
+       SET stock_quantity = MAX(0, COALESCE(stock_quantity, 0) + $1),
+           updated_at = $2
+       WHERE id = $3 AND COALESCE(track_inventory, 1) = 1`,
+      [cleanDelta, now, productId]
+    );
+  }
+
+  const rows = await db.select<LocalProduct[]>(
+    `SELECT * FROM products WHERE id = $1 LIMIT 1`,
+    [productId]
   );
+  return rows[0] ?? null;
+}
+
+export async function decrementLocalProductStock(productId: string, qty: number): Promise<void> {
+  const cleanQty = Math.abs(Math.round(Number(qty || 0)));
+  if (cleanQty <= 0) return;
+  await adjustLocalProductStock(productId, -cleanQty);
+}
+
+export async function updateLocalProductFields(
+  productId: string,
+  fields: {
+    name?: string;
+    sku?: string | null;
+    unit_price?: number;
+    stock_quantity?: number;
+    track_inventory?: number;
+  }
+): Promise<LocalProduct | null> {
+  const now = new Date().toISOString();
+  const db = await getSqliteDb();
+  if (!db) {
+    let updated: LocalProduct | null = null;
+    const list = lsRead<LocalProduct[]>("products", []).map((p) => {
+      if (p.id !== productId) return p;
+      updated = {
+        ...p,
+        name: fields.name !== undefined ? fields.name : p.name,
+        sku: fields.sku !== undefined ? fields.sku : p.sku,
+        unit_price: fields.unit_price !== undefined ? fields.unit_price : p.unit_price,
+        stock_quantity:
+          fields.stock_quantity !== undefined
+            ? Math.max(0, Math.round(fields.stock_quantity))
+            : p.stock_quantity,
+        track_inventory:
+          fields.track_inventory !== undefined ? fields.track_inventory : p.track_inventory,
+        updated_at: now,
+      };
+      return updated;
+    });
+    lsWrite("products", list);
+    return updated;
+  }
+
+  const existing = await db.select<LocalProduct[]>(
+    `SELECT * FROM products WHERE id = $1 LIMIT 1`,
+    [productId]
+  );
+  const current = existing[0];
+  if (!current) return null;
+
+  const next: LocalProduct = {
+    ...current,
+    name: fields.name !== undefined ? fields.name : current.name,
+    sku: fields.sku !== undefined ? fields.sku : current.sku,
+    unit_price: fields.unit_price !== undefined ? fields.unit_price : current.unit_price,
+    stock_quantity:
+      fields.stock_quantity !== undefined
+        ? Math.max(0, Math.round(fields.stock_quantity))
+        : current.stock_quantity,
+    track_inventory:
+      fields.track_inventory !== undefined ? fields.track_inventory : current.track_inventory,
+    updated_at: now,
+  };
+
+  await upsertLocalProduct(next);
+  return next;
 }
 
 export async function deleteLocalProduct(id: string): Promise<void> {

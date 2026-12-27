@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Minus,
+  PackagePlus,
   Pencil,
   Plus,
   Search,
@@ -17,7 +18,12 @@ import {
   listLocalProducts,
   type LocalProduct,
 } from "../lib/db";
-import { enqueueOfflinePosSale, enqueueOfflineProductCreate } from "../lib/sync";
+import {
+  enqueueOfflinePosSale,
+  enqueueOfflineProductCreate,
+  enqueueOfflineProductRestock,
+  enqueueOfflineProductUpdate,
+} from "../lib/sync";
 import { ReceiptActionModal, type ReceiptPayload } from "./ReceiptActionModal";
 
 interface CustomCartItem {
@@ -47,7 +53,16 @@ export function PosRegister() {
   const [prodSku, setProdSku] = useState("");
   const [prodPrice, setProdPrice] = useState("");
   const [prodStock, setProdStock] = useState("10");
+  const [prodError, setProdError] = useState<string | null>(null);
   const [savingProd, setSavingProd] = useState(false);
+
+  // Quick Restock Modal (+ Add Quantity)
+  const [restockProd, setRestockProd] = useState<LocalProduct | null>(null);
+  const [restockAddQty, setRestockAddQty] = useState("10");
+  const [restocking, setRestocking] = useState(false);
+
+  // Brief banner for restock / catalog confirmation
+  const [catalogNotice, setCatalogNotice] = useState<string | null>(null);
 
   // Custom Sale Item Modal
   const [customModalOpen, setCustomModalOpen] = useState(false);
@@ -141,6 +156,8 @@ export function PosRegister() {
       setCustomItems([]);
       setCashTendered("");
       setWalkInName("");
+      const freshProducts = await listLocalProducts().catch(() => null);
+      if (freshProducts) setProducts(freshProducts);
       await refreshLocalCounters();
       if (isOnline) triggerSync().catch(() => {});
 
@@ -164,7 +181,13 @@ export function PosRegister() {
   // F2 keyboard shortcut to complete sale rapidly at the counter
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "F2" && cartItems.length > 0 && !prodModalOpen && !customModalOpen) {
+      if (
+        e.key === "F2" &&
+        cartItems.length > 0 &&
+        !prodModalOpen &&
+        !customModalOpen &&
+        !restockProd
+      ) {
         e.preventDefault();
         void handleCompleteSale();
       } else if (e.key === "F3") {
@@ -175,7 +198,12 @@ export function PosRegister() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cartItems.length, rail, walkInName, completing, prodModalOpen, customModalOpen]);
+  }, [cartItems.length, rail, walkInName, completing, prodModalOpen, customModalOpen, restockProd]);
+
+  const flashCatalogNotice = (msg: string) => {
+    setCatalogNotice(msg);
+    setTimeout(() => setCatalogNotice(null), 3500);
+  };
 
   const openNewProduct = () => {
     setEditingProd(null);
@@ -183,6 +211,7 @@ export function PosRegister() {
     setProdSku("");
     setProdPrice("");
     setProdStock("10");
+    setProdError(null);
     setProdModalOpen(true);
   };
 
@@ -192,44 +221,91 @@ export function PosRegister() {
     setProdSku(p.sku || "");
     setProdPrice(String(p.unit_price));
     setProdStock(String(p.stock_quantity));
+    setProdError(null);
     setProdModalOpen(true);
+  };
+
+  const openRestockModal = (p: LocalProduct) => {
+    setRestockProd(p);
+    setRestockAddQty("10");
+  };
+
+  const handleConfirmRestock = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!restockProd || restocking) return;
+    const addQty = Math.round(Number(restockAddQty.replace(/[^0-9]/g, "")));
+    if (!Number.isFinite(addQty) || addQty <= 0) return;
+
+    setRestocking(true);
+    try {
+      const nextQty = await enqueueOfflineProductRestock(restockProd.id, addQty);
+      const freshProducts = await listLocalProducts().catch(() => null);
+      if (freshProducts) setProducts(freshProducts);
+      await refreshLocalCounters();
+      if (isOnline) triggerSync().catch(() => {});
+      flashCatalogNotice(
+        `Added +${addQty} stock to ${restockProd.name} (now ${
+          nextQty ?? restockProd.stock_quantity + addQty
+        } in stock).`
+      );
+      setRestockProd(null);
+    } finally {
+      setRestocking(false);
+    }
   };
 
   const handleSaveProduct = async (e: React.FormEvent) => {
     e.preventDefault();
+    setProdError(null);
     const price = Number(prodPrice.replace(/[^0-9.]/g, ""));
-    const stock = Number(prodStock.replace(/[^0-9]/g, "")) || 0;
-    if (!prodName.trim() || !Number.isFinite(price) || price <= 0) return;
-
-    if (!editingProd) {
-      await enqueueOfflineProductCreate({
-        name: prodName.trim(),
-        sku: prodSku.trim() || undefined,
-        unitPrice: price,
-        currency: baseCurrency,
-        stockQuantity: stock,
-      });
-      setProdModalOpen(false);
-      await refreshLocalCounters();
-      if (isOnline) triggerSync().catch(() => {});
+    const stock = Math.max(0, Math.round(Number(prodStock.replace(/[^0-9]/g, "")) || 0));
+    if (!prodName.trim()) {
+      setProdError("Enter a product name.");
+      return;
+    }
+    if (!Number.isFinite(price) || price <= 0) {
+      setProdError("Enter a valid price greater than 0.");
       return;
     }
 
-    if (!isOnline || editingProd.id.startsWith("local_")) return;
     setSavingProd(true);
-    const res = await apiFetch(`/api/products/${editingProd.id}`, {
-      method: "PATCH",
-      body: JSON.stringify({
+    try {
+      if (!editingProd) {
+        await enqueueOfflineProductCreate({
+          name: prodName.trim(),
+          sku: prodSku.trim() || undefined,
+          unitPrice: price,
+          currency: baseCurrency,
+          stockQuantity: stock,
+        });
+        const freshProducts = await listLocalProducts().catch(() => null);
+        if (freshProducts) setProducts(freshProducts);
+        setProdModalOpen(false);
+        await refreshLocalCounters();
+        if (isOnline) triggerSync().catch(() => {});
+        flashCatalogNotice(`Added ${prodName.trim()} (${stock} in stock).`);
+        return;
+      }
+
+      // Offline-first update + atomic stock delta sync
+      await enqueueOfflineProductUpdate({
+        id: editingProd.id,
         name: prodName.trim(),
-        sku: prodSku.trim() || undefined,
+        sku: prodSku.trim() || null,
         unitPrice: price,
         stockQuantity: stock,
-      }),
-    });
-    setSavingProd(false);
-    if (res.ok) {
+        previousStockQuantity: Number(editingProd.stock_quantity || 0),
+      });
+      const freshProducts = await listLocalProducts().catch(() => null);
+      if (freshProducts) setProducts(freshProducts);
       setProdModalOpen(false);
-      await triggerSync().catch(() => {});
+      await refreshLocalCounters();
+      if (isOnline) triggerSync().catch(() => {});
+      flashCatalogNotice(`Updated ${prodName.trim()} (${stock} in stock).`);
+    } catch (err: unknown) {
+      setProdError(err instanceof Error ? err.message : "Could not save product.");
+    } finally {
+      setSavingProd(false);
     }
   };
 
@@ -288,6 +364,13 @@ export function PosRegister() {
           </button>
         </div>
 
+        {catalogNotice && (
+          <div className="px-3.5 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/30 text-xs font-semibold text-emerald-300 flex items-center gap-2 shrink-0">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>{catalogNotice}</span>
+          </div>
+        )}
+
         <div className="flex-1 overflow-y-auto pr-1">
           {filtered.length === 0 ? (
             <div className="rounded-2xl bg-[#0e1320] border border-white/10 p-10 text-center text-sm text-slate-400">
@@ -317,17 +400,31 @@ export function PosRegister() {
                           <p className="text-[11px] font-mono text-slate-400 mt-0.5">{item.sku}</p>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          openEditProduct(item);
-                        }}
-                        title="Edit product"
-                        className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-400 hover:text-white cursor-pointer"
-                      >
-                        <Pencil className="w-3.5 h-3.5" />
-                      </button>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openRestockModal(item);
+                          }}
+                          title="Add stock quantity"
+                          className="px-2 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-[10px] font-bold flex items-center gap-1 cursor-pointer"
+                        >
+                          <PackagePlus className="w-3 h-3" />
+                          <span>+ Stock</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openEditProduct(item);
+                          }}
+                          title="Edit product"
+                          className="p-1.5 rounded-lg bg-white/5 hover:bg-white/15 text-slate-400 hover:text-white cursor-pointer"
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     <div className="flex items-center justify-between gap-2">
@@ -337,10 +434,18 @@ export function PosRegister() {
                         </p>
                         <p
                           className={`text-[11px] font-semibold ${
-                            isLow ? "text-red-400" : "text-emerald-400"
+                            item.track_inventory && item.stock_quantity <= 0
+                              ? "text-red-400"
+                              : isLow
+                              ? "text-amber-400"
+                              : "text-emerald-400"
                           }`}
                         >
-                          {item.track_inventory ? `${item.stock_quantity} in stock` : "Service"}
+                          {item.track_inventory
+                            ? item.stock_quantity <= 0
+                              ? "Out of stock (0)"
+                              : `${item.stock_quantity} in stock`
+                            : "Service"}
                         </p>
                       </div>
                       {qty > 0 && (
@@ -508,36 +613,82 @@ export function PosRegister() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <input
-              value={prodName}
-              onChange={(e) => setProdName(e.target.value)}
-              placeholder="Product Name *"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
-            />
-            <input
-              value={prodSku}
-              onChange={(e) => setProdSku(e.target.value)}
-              placeholder="Barcode / SKU (optional)"
-              className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
-            />
-            <div className="grid grid-cols-2 gap-3">
+            {prodError && (
+              <div className="px-3 py-2 rounded-xl bg-red-500/15 border border-red-500/30 text-xs font-semibold text-red-300">
+                {prodError}
+              </div>
+            )}
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold uppercase text-slate-400">Product Name *</label>
               <input
-                value={prodPrice}
-                onChange={(e) => setProdPrice(e.target.value)}
-                placeholder={`Price (${baseCurrency}) *`}
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
-              />
-              <input
-                value={prodStock}
-                onChange={(e) => setProdStock(e.target.value)}
-                placeholder="Stock Quantity"
-                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
+                value={prodName}
+                onChange={(e) => setProdName(e.target.value)}
+                placeholder="e.g. Mineral Water 500ml"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
               />
             </div>
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold uppercase text-slate-400">
+                Barcode / SKU (optional)
+              </label>
+              <input
+                value={prodSku}
+                onChange={(e) => setProdSku(e.target.value)}
+                placeholder="Scan or type barcode"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase text-slate-400">
+                  Price ({baseCurrency}) *
+                </label>
+                <input
+                  value={prodPrice}
+                  onChange={(e) => setProdPrice(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase text-slate-400">
+                  Stock Quantity
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  value={prodStock}
+                  onChange={(e) => setProdStock(e.target.value)}
+                  placeholder="0"
+                  className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
+                />
+              </div>
+            </div>
+
+            {/* Quick +Qty Stock Adder inside Edit/Add modal */}
+            <div className="space-y-1.5">
+              <p className="text-[11px] font-bold uppercase text-slate-400">Quick Add Quantity</p>
+              <div className="flex flex-wrap gap-1.5">
+                {[1, 5, 10, 25, 50, 100].map((inc) => (
+                  <button
+                    key={inc}
+                    type="button"
+                    onClick={() => {
+                      const curr = Math.max(0, Math.round(Number(prodStock) || 0));
+                      setProdStock(String(curr + inc));
+                    }}
+                    className="px-2.5 py-1 rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-emerald-300 text-xs font-bold cursor-pointer"
+                  >
+                    +{inc}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <button
               type="submit"
               disabled={savingProd}
-              className="w-full py-2.5 rounded-xl bg-yellow-400 text-slate-950 font-extrabold text-sm cursor-pointer"
+              className="w-full py-2.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-extrabold text-sm cursor-pointer disabled:opacity-60"
             >
               {savingProd ? "Saving..." : editingProd ? "Save Changes" : "Save Product"}
             </button>
@@ -550,6 +701,89 @@ export function PosRegister() {
                 <Trash2 className="w-3.5 h-3.5" /> Delete Product
               </button>
             )}
+          </form>
+        </div>
+      )}
+
+      {/* Quick Restock (+ Add Stock Quantity) Modal */}
+      {restockProd && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <form
+            onSubmit={handleConfirmRestock}
+            className="w-full max-w-sm rounded-3xl bg-[#0e1320] border border-white/10 p-6 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <PackagePlus className="w-4 h-4 text-emerald-400" />
+                <h3 className="text-base font-extrabold text-white">Add Stock Quantity</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setRestockProd(null)}
+                className="p-1.5 rounded-full bg-white/5 hover:bg-white/10 text-slate-300 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="rounded-2xl bg-white/5 border border-white/10 p-3.5 flex items-center justify-between">
+              <div className="min-w-0">
+                <p className="text-sm font-bold text-white truncate">{restockProd.name}</p>
+                <p className="text-xs text-slate-400">
+                  Current stock:{" "}
+                  <strong className="text-white">{restockProd.stock_quantity}</strong>
+                </p>
+              </div>
+              <div className="text-right shrink-0 pl-3">
+                <p className="text-[10px] uppercase font-bold text-slate-400">New Total</p>
+                <p className="text-lg font-black text-emerald-400">
+                  {restockProd.stock_quantity +
+                    Math.max(0, Math.round(Number(restockAddQty.replace(/[^0-9]/g, "")) || 0))}
+                </p>
+              </div>
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[11px] font-bold uppercase text-slate-400">
+                Quantity to Add
+              </label>
+              <input
+                type="number"
+                min={1}
+                autoFocus
+                value={restockAddQty}
+                onChange={(e) => setRestockAddQty(e.target.value)}
+                placeholder="Enter quantity to add"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-emerald-400"
+              />
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                {[1, 5, 10, 25, 50, 100].map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => setRestockAddQty(String(q))}
+                    className={`px-2.5 py-1 rounded-lg border text-xs font-bold cursor-pointer ${
+                      restockAddQty === String(q)
+                        ? "bg-emerald-400 text-slate-950 border-emerald-400"
+                        : "bg-white/5 hover:bg-white/10 text-slate-200 border-white/10"
+                    }`}
+                  >
+                    +{q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <button
+              type="submit"
+              disabled={
+                restocking ||
+                Math.round(Number(restockAddQty.replace(/[^0-9]/g, "")) || 0) <= 0
+              }
+              className="w-full py-2.5 rounded-xl bg-emerald-400 hover:bg-emerald-300 text-slate-950 font-extrabold text-sm cursor-pointer disabled:opacity-50"
+            >
+              {restocking ? "Updating Stock..." : "Add Stock"}
+            </button>
           </form>
         </div>
       )}
