@@ -1,21 +1,19 @@
 import { useEffect, useState } from "react";
 import { Search } from "lucide-react";
 import { useAuth } from "../lib/auth-context";
-import { listLocalClients, listLocalReceipts, type LocalClient, type LocalReceipt } from "../lib/db";
+import { listLocalReceipts, type LocalReceipt } from "../lib/db";
 import { ReceiptActionModal } from "./ReceiptActionModal";
 
 export function ReceiptsView() {
   const { user, baseCurrency, isOnline, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
-  const [clients, setClients] = useState<LocalClient[]>([]);
   const [search, setSearch] = useState("");
   const [selected, setSelected] = useState<LocalReceipt | null>(null);
 
   useEffect(() => {
-    Promise.all([listLocalReceipts(200), listLocalClients()])
-      .then(([r, c]) => {
+    listLocalReceipts(200)
+      .then((r) => {
         setReceipts(r);
-        setClients(c);
       })
       .catch(() => {});
   }, [syncVersion]);
@@ -43,17 +41,13 @@ export function ReceiptsView() {
     }
   };
 
-  const matchedClient = selected
-    ? clients.find((c) => c.name.toLowerCase() === selected.client_name.toLowerCase())
-    : undefined;
-
   return (
     <div className="flex-1 flex flex-col p-6 gap-4 overflow-hidden">
       <div className="flex items-center justify-between gap-4">
         <div>
-          <h1 className="text-xl font-extrabold text-white">Receipts History</h1>
+          <h1 className="text-xl font-extrabold text-white">Walk-in POS Receipts</h1>
           <p className="text-xs text-slate-400">
-            {receipts.length} counter receipts · Click any receipt to Print, Download Offline, Email, or WhatsApp
+            {receipts.length} walk-in counter receipts · Click any receipt to Print, Download Offline, Email, or WhatsApp
           </p>
         </div>
         <div className="relative w-80">
@@ -111,8 +105,8 @@ export function ReceiptsView() {
           receipt={{
             receiptNumber: selected.receipt_number,
             clientName: selected.client_name,
-            clientEmail: matchedClient?.email || null,
-            clientPhone: matchedClient?.phone || null,
+            clientEmail: null,
+            clientPhone: null,
             amount: Number(selected.amount || 0),
             currency: selected.currency,
             rail: selected.rail || "POS",

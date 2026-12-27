@@ -14,9 +14,7 @@ import { apiFetch } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
 import {
   deleteLocalProduct,
-  listLocalClients,
   listLocalProducts,
-  type LocalClient,
   type LocalProduct,
 } from "../lib/db";
 import { enqueueOfflinePosSale, enqueueOfflineProductCreate } from "../lib/sync";
@@ -34,11 +32,10 @@ export function PosRegister() {
   const searchInputRef = useRef<HTMLInputElement>(null);
 
   const [products, setProducts] = useState<LocalProduct[]>([]);
-  const [clients, setClients] = useState<LocalClient[]>([]);
   const [search, setSearch] = useState("");
   const [cart, setCart] = useState<Record<string, number>>({});
   const [customItems, setCustomItems] = useState<CustomCartItem[]>([]);
-  const [customerName, setCustomerName] = useState("Walk-in Customer");
+  const [walkInName, setWalkInName] = useState("");
   const [rail, setRail] = useState<"Cash" | "Mobile Money" | "Card">("Cash");
   const [cashTendered, setCashTendered] = useState("");
   const [completing, setCompleting] = useState(false);
@@ -61,10 +58,9 @@ export function PosRegister() {
   const [lastReceipt, setLastReceipt] = useState<ReceiptPayload | null>(null);
 
   useEffect(() => {
-    Promise.all([listLocalProducts(), listLocalClients()])
-      .then(([p, c]) => {
+    listLocalProducts()
+      .then((p) => {
         setProducts(p);
-        setClients(c);
       })
       .catch(() => {});
   }, [syncVersion]);
@@ -132,7 +128,7 @@ export function PosRegister() {
     if (cartItems.length === 0 || completing) return;
     setCompleting(true);
     try {
-      const buyer = customerName.trim() || "Walk-in Customer";
+      const buyer = walkInName.trim() || "Walk-in Customer";
       const soldItems = [...cartItems];
       const sale = await enqueueOfflinePosSale({
         clientName: buyer,
@@ -144,16 +140,15 @@ export function PosRegister() {
       setCart({});
       setCustomItems([]);
       setCashTendered("");
-      setCustomerName("Walk-in Customer");
+      setWalkInName("");
       await refreshLocalCounters();
       if (isOnline) triggerSync().catch(() => {});
 
-      const matchedClient = clients.find((c) => c.name === buyer);
       setLastReceipt({
         receiptNumber: sale.receiptNumber,
         clientName: buyer,
-        clientEmail: matchedClient?.email || null,
-        clientPhone: matchedClient?.phone || null,
+        clientEmail: null,
+        clientPhone: null,
         amount: sale.totalAmount,
         currency,
         rail,
@@ -180,7 +175,7 @@ export function PosRegister() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cartItems.length, rail, customerName, completing, prodModalOpen, customModalOpen]);
+  }, [cartItems.length, rail, walkInName, completing, prodModalOpen, customModalOpen]);
 
   const openNewProduct = () => {
     setEditingProd(null);
@@ -447,26 +442,17 @@ export function PosRegister() {
           </div>
 
           <div className="space-y-1.5">
-            <select
-              value={
-                clients.some((c) => c.name === customerName) ? customerName : "__walkin__"
-              }
-              onChange={(e) =>
-                setCustomerName(
-                  e.target.value === "__walkin__" ? "Walk-in Customer" : e.target.value
-                )
-              }
-              className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
-            >
-              <option value="__walkin__" className="bg-[#0e1320]">
-                Walk-in Customer
-              </option>
-              {clients.map((c) => (
-                <option key={c.id} value={c.name} className="bg-[#0e1320]">
-                  {c.name}
-                </option>
-              ))}
-            </select>
+            <div className="flex items-center gap-2">
+              <span className="px-2.5 py-2 rounded-xl bg-yellow-400/15 border border-yellow-400/35 text-[11px] font-extrabold text-yellow-300 whitespace-nowrap">
+                Walk-in POS
+              </span>
+              <input
+                value={walkInName}
+                onChange={(e) => setWalkInName(e.target.value)}
+                placeholder="Walk-in Customer (optional name)"
+                className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-yellow-400"
+              />
+            </div>
 
             {rail === "Cash" && cartTotal > 0 && (
               <div className="flex items-center gap-2">

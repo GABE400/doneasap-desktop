@@ -30,6 +30,7 @@ export interface LocalReceipt {
   currency: string;
   rail: string | null;
   status: string | null;
+  sale_channel?: string | null;
   items_json: string | null;
   created_at: string;
 }
@@ -89,10 +90,14 @@ async function getSqliteDb(): Promise<Database | null> {
             currency TEXT NOT NULL DEFAULT 'USD',
             rail TEXT,
             status TEXT,
+            sale_channel TEXT DEFAULT 'pos',
             items_json TEXT,
             created_at TEXT NOT NULL
           );
         `);
+        await db
+          .execute(`ALTER TABLE receipts ADD COLUMN sale_channel TEXT DEFAULT 'pos'`)
+          .catch(() => {});
         await db.execute(`
           CREATE TABLE IF NOT EXISTS pending_mutations (
             client_mutation_id TEXT PRIMARY KEY NOT NULL,
@@ -275,31 +280,73 @@ export async function upsertLocalClient(c: LocalClient): Promise<void> {
   );
 }
 
+export async function clearLocalClients(): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    window.localStorage.removeItem("doneasap_pos_clients");
+    return;
+  }
+  await db.execute(`DELETE FROM clients`);
+}
+
+export async function purgeNonPosLocalReceipts(
+  keepPosIds?: Set<string>
+): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    const filtered = lsRead<LocalReceipt[]>("receipts", []).filter((r) => {
+      if (r.id.startsWith("local_")) return true;
+      if (keepPosIds) return keepPosIds.has(r.id);
+      return (r.sale_channel || "pos") === "pos";
+    });
+    lsWrite("receipts", filtered);
+    return;
+  }
+  await db.execute(
+    `DELETE FROM receipts WHERE COALESCE(sale_channel, 'pos') <> 'pos' AND id NOT LIKE 'local_%'`
+  );
+  if (keepPosIds) {
+    const existing = await db.select<Array<{ id: string }>>(
+      `SELECT id FROM receipts WHERE id NOT LIKE 'local_%'`
+    );
+    for (const row of existing) {
+      if (!keepPosIds.has(row.id)) {
+        await db.execute(`DELETE FROM receipts WHERE id = $1`, [row.id]);
+      }
+    }
+  }
+}
+
 export async function listLocalReceipts(limit = 200): Promise<LocalReceipt[]> {
   const db = await getSqliteDb();
   if (!db) {
     return lsRead<LocalReceipt[]>("receipts", [])
+      .filter((r) => (r.sale_channel || "pos") === "pos")
       .sort((a, b) => b.created_at.localeCompare(a.created_at))
       .slice(0, limit);
   }
   return db.select<LocalReceipt[]>(
-    `SELECT * FROM receipts ORDER BY created_at DESC LIMIT $1`,
+    `SELECT * FROM receipts
+     WHERE COALESCE(sale_channel, 'pos') = 'pos'
+     ORDER BY created_at DESC
+     LIMIT $1`,
     [limit]
   );
 }
 
 export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
+  const channel = r.sale_channel || "pos";
   const db = await getSqliteDb();
   if (!db) {
     const list = lsRead<LocalReceipt[]>("receipts", []).filter((x) => x.id !== r.id);
-    list.push(r);
+    list.push({ ...r, sale_channel: channel });
     lsWrite("receipts", list);
     return;
   }
   await db.execute(
     `INSERT INTO receipts (
-       id, receipt_number, client_name, amount, currency, rail, status, items_json, created_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       id, receipt_number, client_name, amount, currency, rail, status, sale_channel, items_json, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
      ON CONFLICT(id) DO UPDATE SET
        receipt_number = excluded.receipt_number,
        client_name = excluded.client_name,
@@ -307,6 +354,7 @@ export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
        currency = excluded.currency,
        rail = excluded.rail,
        status = excluded.status,
+       sale_channel = excluded.sale_channel,
        items_json = excluded.items_json,
        created_at = excluded.created_at`,
     [
@@ -317,6 +365,7 @@ export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
       r.currency,
       r.rail,
       r.status,
+      channel,
       r.items_json,
       r.created_at,
     ]

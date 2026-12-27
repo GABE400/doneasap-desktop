@@ -342,10 +342,10 @@ export function SalesView() {
         <div>
           <h1 className="text-xl font-extrabold text-white flex items-center gap-2">
             <BarChart3 className="w-5 h-5 text-yellow-400" />
-            <span>Sales Summary & Till Report</span>
+            <span>Walk-in POS Sales &amp; Till Report</span>
           </h1>
           <p className="text-xs text-slate-400 mt-0.5">
-            Calculated 100% offline from local SQLite counter receipts · Includes unsynced sales
+            Walk-in POS counter sales only · Calculated 100% offline from local SQLite POS receipts
           </p>
         </div>
 

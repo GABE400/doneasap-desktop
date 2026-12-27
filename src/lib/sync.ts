@@ -1,6 +1,7 @@
 import { apiFetch } from "./api";
 import {
   addPendingMutation,
+  clearLocalClients,
   countPendingMutations,
   decrementLocalProductStock,
   deleteLocalReceipt,
@@ -8,12 +9,45 @@ import {
   listLocalProducts,
   listLocalReceipts,
   listPendingMutations,
+  purgeNonPosLocalReceipts,
   removePendingMutation,
   setSyncMeta,
-  upsertLocalClient,
   upsertLocalProduct,
   upsertLocalReceipt,
 } from "./db";
+
+function isPosWalkInReceipt(r: Record<string, any>): boolean {
+  const explicit = String(r.sale_channel || r.saleChannel || "")
+    .trim()
+    .toLowerCase();
+  if (explicit === "pos") return true;
+  if (explicit === "crm") return false;
+
+  // Invoice settlement receipts belong to CRM customers, never Desktop POS
+  if (r.invoice_id || r.invoiceId) return false;
+
+  const notes = String(r.notes || "");
+  const clientName = String(r.client_name || r.clientName || "").trim();
+  const rail = String(r.rail || "");
+
+  if (
+    /counter\s*\/?\s*walk-?in|counter\s+sale|pos\s+sale|quick\s+sale|desktop\s+pos|mobile\s+pos/i.test(
+      notes
+    )
+  ) {
+    return true;
+  }
+
+  if (/^walk-?in(\s+customer)?$/i.test(clientName)) {
+    return true;
+  }
+
+  if (!(r.client_id || r.clientId) && /\b(cash|pos|mobile\s+money)\b/i.test(rail)) {
+    return true;
+  }
+
+  return false;
+}
 
 function generateUuid(): string {
   return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[xy]/g, (c) => {
@@ -52,6 +86,7 @@ export async function enqueueOfflinePosSale(input: {
     currency: input.currency.toUpperCase(),
     rail: input.rail || "Cash",
     status: "PAID",
+    sale_channel: "pos",
     items_json: JSON.stringify(input.items),
     created_at: now,
   });
@@ -72,6 +107,8 @@ export async function enqueueOfflinePosSale(input: {
       amount: totalAmount,
       currency: input.currency.toUpperCase(),
       rail: input.rail || "Cash",
+      saleChannel: "pos",
+      notes: "Counter / Walk-in Sale (Desktop POS)",
       items: input.items,
       localTempId: localReceiptId,
     }),
@@ -221,10 +258,15 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
   }
 
   // /api/sync/pull returns records nested under `data: { products, clients, receipts }`
+  // Desktop app is strictly Shop POS Walk-in only — never cache CRM clients or CRM invoice receipts
   const pullPayload = pullRes.data.data || pullRes.data;
   const pulledProducts = pullPayload.products || [];
-  const pulledClients = pullPayload.clients || [];
-  const pulledReceipts = pullPayload.receipts || [];
+  const pulledReceipts = (pullPayload.receipts || []).filter((r: Record<string, any>) =>
+    isPosWalkInReceipt(r)
+  );
+
+  // Clear any previously cached CRM clients from earlier desktop versions
+  await clearLocalClients().catch(() => {});
 
   if (pullRes.data.organization?.currency) {
     await setSyncMeta("base_currency", String(pullRes.data.organization.currency).toUpperCase()).catch(
@@ -248,27 +290,29 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
     });
   }
 
-  for (const c of pulledClients) {
-    await upsertLocalClient({
-      id: String(c.id),
-      name: c.name || "Client",
-      email: c.email || null,
-      phone: c.phone || null,
-    });
-  }
-
+  const posIds = new Set<string>();
   for (const r of pulledReceipts) {
+    const id = String(r.id);
+    posIds.add(id);
     await upsertLocalReceipt({
-      id: String(r.id),
+      id,
       receipt_number: r.receipt_number || r.receiptNumber || "RCP",
       client_name: r.client_name || r.clientName || "Walk-in Customer",
       amount: Number(r.amount || 0),
       currency: String(r.currency || "USD").toUpperCase(),
-      rail: r.rail || "POS",
+      rail: r.rail || "Cash / POS",
       status: r.status || "PAID",
+      sale_channel: "pos",
       items_json: typeof r.items === "string" ? r.items : JSON.stringify(r.items || []),
       created_at: r.created_at || new Date().toISOString(),
     });
+  }
+
+  // On a full pull, remove any old CRM receipts that may have been cached before this update
+  if (shouldForceFullPull || !lastPullAt) {
+    await purgeNonPosLocalReceipts(posIds).catch(() => {});
+  } else {
+    await purgeNonPosLocalReceipts().catch(() => {});
   }
 
   const serverTime = pullRes.data.serverTime || new Date().toISOString();
