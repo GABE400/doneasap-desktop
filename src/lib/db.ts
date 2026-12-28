@@ -32,6 +32,8 @@ export interface LocalReceipt {
   status: string | null;
   sale_channel?: string | null;
   items_json: string | null;
+  cash_tendered?: number | null;
+  change_given?: number | null;
   created_at: string;
 }
 
@@ -97,6 +99,12 @@ async function getSqliteDb(): Promise<Database | null> {
         `);
         await db
           .execute(`ALTER TABLE receipts ADD COLUMN sale_channel TEXT DEFAULT 'pos'`)
+          .catch(() => {});
+        await db
+          .execute(`ALTER TABLE receipts ADD COLUMN cash_tendered REAL`)
+          .catch(() => {});
+        await db
+          .execute(`ALTER TABLE receipts ADD COLUMN change_given REAL`)
           .catch(() => {});
         await db.execute(`
           CREATE TABLE IF NOT EXISTS pending_mutations (
@@ -434,17 +442,30 @@ export async function listLocalReceipts(limit = 200): Promise<LocalReceipt[]> {
 
 export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
   const channel = r.sale_channel || "pos";
+  const cashTendered =
+    typeof r.cash_tendered === "number" && Number.isFinite(r.cash_tendered)
+      ? r.cash_tendered
+      : null;
+  const changeGiven =
+    typeof r.change_given === "number" && Number.isFinite(r.change_given)
+      ? r.change_given
+      : null;
   const db = await getSqliteDb();
   if (!db) {
     const list = lsRead<LocalReceipt[]>("receipts", []).filter((x) => x.id !== r.id);
-    list.push({ ...r, sale_channel: channel });
+    list.push({
+      ...r,
+      sale_channel: channel,
+      cash_tendered: cashTendered,
+      change_given: changeGiven,
+    });
     lsWrite("receipts", list);
     return;
   }
   await db.execute(
     `INSERT INTO receipts (
-       id, receipt_number, client_name, amount, currency, rail, status, sale_channel, items_json, created_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+       id, receipt_number, client_name, amount, currency, rail, status, sale_channel, items_json, cash_tendered, change_given, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT(id) DO UPDATE SET
        receipt_number = excluded.receipt_number,
        client_name = excluded.client_name,
@@ -454,6 +475,8 @@ export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
        status = excluded.status,
        sale_channel = excluded.sale_channel,
        items_json = excluded.items_json,
+       cash_tendered = COALESCE(excluded.cash_tendered, receipts.cash_tendered),
+       change_given = COALESCE(excluded.change_given, receipts.change_given),
        created_at = excluded.created_at`,
     [
       r.id,
@@ -465,6 +488,8 @@ export async function upsertLocalReceipt(r: LocalReceipt): Promise<void> {
       r.status,
       channel,
       r.items_json,
+      cashTendered,
+      changeGiven,
       r.created_at,
     ]
   );

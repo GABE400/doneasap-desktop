@@ -72,6 +72,8 @@ export async function enqueueOfflinePosSale(input: {
   clientName: string;
   currency: string;
   rail: string;
+  cashTendered?: number | null;
+  changeGiven?: number | null;
   items: Array<{ productId?: string; description: string; quantity: number; unitPrice: number }>;
 }): Promise<{ mutationId: string; localReceiptId: string; receiptNumber: string; totalAmount: number }> {
   const mutationId = `mut_pos_${generateUuid()}`;
@@ -79,17 +81,30 @@ export async function enqueueOfflinePosSale(input: {
   const receiptNumber = `RCP-${new Date().getFullYear()}-${Math.floor(1000 + Math.random() * 9000)}`;
   const totalAmount = input.items.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
   const now = new Date().toISOString();
+  const cleanCurrency = input.currency.toUpperCase();
+  const hasCashTendered =
+    typeof input.cashTendered === "number" &&
+    Number.isFinite(input.cashTendered) &&
+    input.cashTendered > 0;
+  const cleanChange =
+    typeof input.changeGiven === "number" &&
+    Number.isFinite(input.changeGiven) &&
+    input.changeGiven > 0
+      ? Number(input.changeGiven.toFixed(2))
+      : 0;
 
   await upsertLocalReceipt({
     id: localReceiptId,
     receipt_number: receiptNumber,
     client_name: input.clientName || "Walk-in Customer",
     amount: totalAmount,
-    currency: input.currency.toUpperCase(),
+    currency: cleanCurrency,
     rail: input.rail || "Cash",
     status: "PAID",
     sale_channel: "pos",
     items_json: JSON.stringify(input.items),
+    cash_tendered: hasCashTendered ? Number(input.cashTendered!.toFixed(2)) : null,
+    change_given: hasCashTendered ? cleanChange : null,
     created_at: now,
   });
 
@@ -99,6 +114,12 @@ export async function enqueueOfflinePosSale(input: {
     }
   }
 
+  const cashNoteSuffix = hasCashTendered
+    ? ` · Cash Paid: ${cleanCurrency} ${input.cashTendered!.toLocaleString()}${
+        cleanChange > 0 ? ` · Change: ${cleanCurrency} ${cleanChange.toLocaleString()}` : ""
+      }`
+    : "";
+
   await addPendingMutation({
     client_mutation_id: mutationId,
     entity: "pos_sale",
@@ -107,10 +128,10 @@ export async function enqueueOfflinePosSale(input: {
       receiptNumber,
       clientName: input.clientName || "Walk-in Customer",
       amount: totalAmount,
-      currency: input.currency.toUpperCase(),
+      currency: cleanCurrency,
       rail: input.rail || "Cash",
       saleChannel: "pos",
-      notes: "Counter / Walk-in Sale (Desktop POS)",
+      notes: `Counter / Walk-in Sale (Desktop POS)${cashNoteSuffix}`,
       items: input.items,
       localTempId: localReceiptId,
     }),
@@ -419,6 +440,11 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
   for (const r of pulledReceipts) {
     const id = String(r.id);
     posIds.add(id);
+    const notesStr = typeof r.notes === "string" ? r.notes : "";
+    const cashMatch = notesStr.match(/Cash Paid:\s*[A-Z]{2,5}\s*([\d,]+(?:\.\d+)?)/i);
+    const changeMatch = notesStr.match(/Change:\s*[A-Z]{2,5}\s*([\d,]+(?:\.\d+)?)/i);
+    const parsedCash = cashMatch ? Number(cashMatch[1].replace(/,/g, "")) : null;
+    const parsedChange = changeMatch ? Number(changeMatch[1].replace(/,/g, "")) : null;
     await upsertLocalReceipt({
       id,
       receipt_number: r.receipt_number || r.receiptNumber || "RCP",
@@ -429,6 +455,13 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
       status: r.status || "PAID",
       sale_channel: "pos",
       items_json: typeof r.items === "string" ? r.items : JSON.stringify(r.items || []),
+      cash_tendered: parsedCash !== null && Number.isFinite(parsedCash) ? parsedCash : null,
+      change_given:
+        parsedChange !== null && Number.isFinite(parsedChange)
+          ? parsedChange
+          : parsedCash !== null && Number.isFinite(parsedCash)
+          ? Math.max(0, Number((parsedCash - Number(r.amount || 0)).toFixed(2)))
+          : null,
       created_at: r.created_at || new Date().toISOString(),
     });
   }

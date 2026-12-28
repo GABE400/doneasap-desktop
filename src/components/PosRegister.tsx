@@ -136,19 +136,52 @@ export function PosRegister() {
 
   const cartTotal = cartItems.reduce((sum, i) => sum + i.quantity * i.unitPrice, 0);
   const currency = baseCurrency;
+  const hasCashInput = rail === "Cash" && cashTendered.trim().length > 0;
   const tenderedNum = Number(cashTendered.replace(/[^0-9.]/g, "")) || 0;
-  const changeDue = rail === "Cash" && tenderedNum > cartTotal ? tenderedNum - cartTotal : 0;
+  const changeDue =
+    rail === "Cash" && tenderedNum > cartTotal
+      ? Number((tenderedNum - cartTotal).toFixed(2))
+      : 0;
+  const cashShortfall =
+    hasCashInput && tenderedNum < cartTotal
+      ? Number((cartTotal - tenderedNum).toFixed(2))
+      : 0;
+  const isExactCash = hasCashInput && Math.abs(tenderedNum - cartTotal) < 0.005;
+
+  // Smart quick-cash denominations above or equal to current cart total
+  const quickCashOptions = (() => {
+    if (cartTotal <= 0) return [];
+    const baseBills = [10, 20, 50, 100, 200, 500, 1000, 2000, 5000];
+    const candidates = new Set<number>();
+    for (const b of baseBills) {
+      if (b > cartTotal) candidates.add(b);
+    }
+    const nextTen = Math.ceil(cartTotal / 10) * 10;
+    const nextFifty = Math.ceil(cartTotal / 50) * 50;
+    const nextHundred = Math.ceil(cartTotal / 100) * 100;
+    if (nextTen > cartTotal) candidates.add(nextTen);
+    if (nextFifty > cartTotal) candidates.add(nextFifty);
+    if (nextHundred > cartTotal) candidates.add(nextHundred);
+    return Array.from(candidates)
+      .sort((a, b) => a - b)
+      .slice(0, 4);
+  })();
 
   const handleCompleteSale = async () => {
-    if (cartItems.length === 0 || completing) return;
+    if (cartItems.length === 0 || completing || cashShortfall > 0) return;
     setCompleting(true);
     try {
       const buyer = walkInName.trim() || "Walk-in Customer";
       const soldItems = [...cartItems];
+      const recordedTendered =
+        rail === "Cash" && hasCashInput && tenderedNum >= cartTotal ? tenderedNum : null;
+      const recordedChange = recordedTendered !== null ? changeDue : null;
       const sale = await enqueueOfflinePosSale({
         clientName: buyer,
         currency,
         rail,
+        cashTendered: recordedTendered,
+        changeGiven: recordedChange,
         items: soldItems,
       });
 
@@ -171,6 +204,8 @@ export function PosRegister() {
         rail,
         createdAt: new Date().toISOString(),
         orgName: user?.organizationName,
+        cashTendered: recordedTendered,
+        changeGiven: recordedChange,
         items: soldItems,
       });
     } finally {
@@ -184,6 +219,7 @@ export function PosRegister() {
       if (
         e.key === "F2" &&
         cartItems.length > 0 &&
+        cashShortfall === 0 &&
         !prodModalOpen &&
         !customModalOpen &&
         !restockProd
@@ -198,7 +234,7 @@ export function PosRegister() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [cartItems.length, rail, walkInName, completing, prodModalOpen, customModalOpen, restockProd]);
+  }, [cartItems.length, rail, walkInName, cashShortfall, cashTendered, completing, prodModalOpen, customModalOpen, restockProd]);
 
   const flashCatalogNotice = (msg: string) => {
     setCatalogNotice(msg);
@@ -560,16 +596,90 @@ export function PosRegister() {
             </div>
 
             {rail === "Cash" && cartTotal > 0 && (
-              <div className="flex items-center gap-2">
-                <input
-                  value={cashTendered}
-                  onChange={(e) => setCashTendered(e.target.value)}
-                  placeholder={`Cash received (${currency})`}
-                  className="flex-1 px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-yellow-400"
-                />
+              <div className="space-y-2 pt-0.5">
+                <div className="flex items-center gap-2">
+                  <input
+                    type="number"
+                    min={0}
+                    step="any"
+                    value={cashTendered}
+                    onChange={(e) => setCashTendered(e.target.value)}
+                    placeholder={`Customer paid (${currency})`}
+                    className={`flex-1 px-3 py-2 rounded-xl bg-white/5 border text-xs text-white placeholder:text-slate-500 focus:outline-none ${
+                      cashShortfall > 0
+                        ? "border-red-400/60 focus:border-red-400"
+                        : changeDue > 0 || isExactCash
+                        ? "border-emerald-400/50 focus:border-emerald-400"
+                        : "border-white/10 focus:border-yellow-400"
+                    }`}
+                  />
+                  {hasCashInput && (
+                    <button
+                      type="button"
+                      onClick={() => setCashTendered("")}
+                      className="px-2.5 py-2 rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-300 cursor-pointer"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Cash Tender Buttons */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={() => setCashTendered(String(cartTotal))}
+                    className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                      isExactCash
+                        ? "bg-emerald-400 text-slate-950 border-emerald-400"
+                        : "bg-white/5 hover:bg-white/10 text-slate-200 border-white/10"
+                    }`}
+                  >
+                    Exact ({currency} {cartTotal.toLocaleString()})
+                  </button>
+                  {quickCashOptions.map((amt) => (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => setCashTendered(String(amt))}
+                      className={`px-2.5 py-1 rounded-lg border text-[11px] font-bold cursor-pointer ${
+                        tenderedNum === amt
+                          ? "bg-yellow-400 text-slate-950 border-yellow-400"
+                          : "bg-white/5 hover:bg-white/10 text-slate-200 border-white/10"
+                      }`}
+                    >
+                      {currency} {amt.toLocaleString()}
+                    </button>
+                  ))}
+                </div>
+
+                {/* Prominent Change / Shortfall Indicator */}
                 {changeDue > 0 && (
-                  <div className="px-3 py-2 rounded-xl bg-emerald-500/15 border border-emerald-500/35 text-xs font-extrabold text-emerald-300 whitespace-nowrap">
-                    Change: {currency} {changeDue.toLocaleString()}
+                  <div className="px-3.5 py-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/40 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-300">
+                      Change to Give Back
+                    </span>
+                    <span className="text-base font-black text-emerald-300 font-mono">
+                      {currency} {changeDue.toLocaleString()}
+                    </span>
+                  </div>
+                )}
+
+                {isExactCash && (
+                  <div className="px-3 py-1.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 text-[11px] font-bold text-emerald-300 flex items-center justify-between">
+                    <span>Exact cash received</span>
+                    <span>No change due</span>
+                  </div>
+                )}
+
+                {cashShortfall > 0 && (
+                  <div className="px-3.5 py-2 rounded-xl bg-red-500/15 border border-red-400/40 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-red-300">
+                      Customer short by
+                    </span>
+                    <span className="text-sm font-black text-red-300 font-mono">
+                      {currency} {cashShortfall.toLocaleString()}
+                    </span>
                   </div>
                 )}
               </div>
@@ -585,11 +695,17 @@ export function PosRegister() {
 
           <button
             onClick={handleCompleteSale}
-            disabled={cartItems.length === 0 || completing}
+            disabled={cartItems.length === 0 || completing || cashShortfall > 0}
             className="w-full py-3.5 rounded-xl bg-yellow-400 hover:bg-yellow-300 text-slate-950 font-black text-sm flex items-center justify-center gap-2 transition cursor-pointer disabled:opacity-45"
           >
             <CheckCircle2 className="w-4 h-4" />
-            <span>{completing ? "Saving Sale..." : "Complete Sale (F2)"}</span>
+            <span>
+              {completing
+                ? "Saving Sale..."
+                : cashShortfall > 0
+                ? `Collect ${currency} ${cashShortfall.toLocaleString()} More`
+                : "Complete Sale (F2)"}
+            </span>
           </button>
         </div>
       </div>

@@ -23,6 +23,8 @@ export interface ReceiptPayload {
   rail: string;
   createdAt: string;
   orgName?: string | null;
+  cashTendered?: number | null;
+  changeGiven?: number | null;
   items: Array<{ description: string; quantity: number; unitPrice: number }>;
 }
 
@@ -127,6 +129,20 @@ function buildOfflineReceiptHtml(r: ReceiptPayload): string {
       <span>TOTAL PAID</span>
       <span>${escapeHtml(r.currency)} ${r.amount.toLocaleString()}</span>
     </div>
+    ${
+      typeof r.cashTendered === "number" && r.cashTendered > 0
+        ? `<div style="margin-top:8px;padding-top:8px;border-top:1px dashed #d1d5db;font-size:12px;color:#374151;line-height:1.7;">
+            <div style="display:flex;justify-content:space-between;">
+              <span>Cash Paid</span>
+              <strong>${escapeHtml(r.currency)} ${r.cashTendered.toLocaleString()}</strong>
+            </div>
+            <div style="display:flex;justify-content:space-between;font-size:13px;color:#047857;">
+              <span><strong>Change Given</strong></span>
+              <strong>${escapeHtml(r.currency)} ${Math.max(0, Number(r.changeGiven ?? Math.max(0, r.cashTendered - r.amount))).toLocaleString()}</strong>
+            </div>
+          </div>`
+        : ""
+    }
     <p style="text-align:center;font-size:11px;color:#6b7280;margin:20px 0 0;">Thank you for your business · Issued via DoneAsap POS</p>
   </div>
 </body>
@@ -146,9 +162,17 @@ function buildPlainTextReceipt(r: ReceiptPayload): string {
           .join("\n")
       : `• Counter Sale — ${r.currency} ${r.amount.toLocaleString()}`;
 
+  const cashBlock =
+    typeof r.cashTendered === "number" && r.cashTendered > 0
+      ? `\nCash Paid: ${r.currency} ${r.cashTendered.toLocaleString()}\nChange Given: ${r.currency} ${Math.max(
+          0,
+          Number(r.changeGiven ?? Math.max(0, r.cashTendered - r.amount))
+        ).toLocaleString()}`
+      : "";
+
   return `${r.orgName || "DoneAsap Shop"} — Payment Receipt\nReceipt #: ${r.receiptNumber}\nDate: ${new Date(
     r.createdAt
-  ).toLocaleString()}\nCustomer: ${r.clientName}\nPayment Method: ${r.rail}\n\nItems:\n${itemLines}\n\nTOTAL PAID: ${r.currency} ${r.amount.toLocaleString()}\n\nThank you for your business!`;
+  ).toLocaleString()}\nCustomer: ${r.clientName}\nPayment Method: ${r.rail}\n\nItems:\n${itemLines}\n\nTOTAL PAID: ${r.currency} ${r.amount.toLocaleString()}${cashBlock}\n\nThank you for your business!`;
 }
 
 export function ReceiptActionModal({
@@ -255,6 +279,28 @@ export function ReceiptActionModal({
           </button>
         </div>
 
+        {/* Prominent Change-to-Give-Back Banner for Cashiers right after Checkout */}
+        {typeof receipt.cashTendered === "number" &&
+          receipt.cashTendered > 0 &&
+          (receipt.changeGiven ?? Math.max(0, receipt.cashTendered - receipt.amount)) > 0 && (
+            <div className="rounded-2xl bg-emerald-500/15 border border-emerald-400/40 px-4 py-3 flex items-center justify-between gap-3 no-print">
+              <div>
+                <p className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
+                  Change to Give Back
+                </p>
+                <p className="text-[11px] text-emerald-200/80">
+                  Cash Paid: {receipt.currency} {receipt.cashTendered.toLocaleString()}
+                </p>
+              </div>
+              <p className="text-2xl font-black text-emerald-300 font-mono">
+                {receipt.currency}{" "}
+                {(
+                  receipt.changeGiven ?? Math.max(0, receipt.cashTendered - receipt.amount)
+                ).toLocaleString()}
+              </p>
+            </div>
+          )}
+
         {/* Printable 80mm Receipt Card (Centered) */}
         <div
           id="printable-receipt"
@@ -302,6 +348,26 @@ export function ReceiptActionModal({
               {receipt.currency} {receipt.amount.toLocaleString()}
             </span>
           </div>
+          {typeof receipt.cashTendered === "number" && receipt.cashTendered > 0 && (
+            <div className="border-t border-dashed border-slate-300 pt-2 space-y-0.5 text-xs text-slate-700">
+              <div className="flex justify-between">
+                <span>Cash Paid</span>
+                <span className="font-mono font-bold text-slate-950">
+                  {receipt.currency} {receipt.cashTendered.toLocaleString()}
+                </span>
+              </div>
+              <div className="flex justify-between font-bold text-emerald-700">
+                <span>Change Given</span>
+                <span className="font-mono">
+                  {receipt.currency}{" "}
+                  {Math.max(
+                    0,
+                    Number(receipt.changeGiven ?? Math.max(0, receipt.cashTendered - receipt.amount))
+                  ).toLocaleString()}
+                </span>
+              </div>
+            </div>
+          )}
           <p className="text-[10px] text-center text-slate-500 pt-1">
             Thank you for shopping with us · DoneAsap POS
           </p>

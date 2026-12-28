@@ -112,6 +112,8 @@ export function ReceiptsView() {
             rail: selected.rail || "POS",
             createdAt: selected.created_at,
             orgName: user?.organizationName,
+            cashTendered: selected.cash_tendered ?? null,
+            changeGiven: selected.change_given ?? null,
             items: parseItems(selected.items_json),
           }}
           isOnline={isOnline}
