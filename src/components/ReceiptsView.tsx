@@ -3,6 +3,7 @@ import { Search } from "lucide-react";
 import { useAuth } from "../lib/auth-context";
 import { listLocalReceipts, type LocalReceipt } from "../lib/db";
 import { ReceiptActionModal } from "./ReceiptActionModal";
+import { PaginationBar, usePagination } from "./PaginationBar";
 
 export function ReceiptsView() {
   const { user, baseCurrency, isOnline, syncVersion } = useAuth();
@@ -11,7 +12,7 @@ export function ReceiptsView() {
   const [selected, setSelected] = useState<LocalReceipt | null>(null);
 
   useEffect(() => {
-    listLocalReceipts(200)
+    listLocalReceipts(2000)
       .then((r) => {
         setReceipts(r);
       })
@@ -24,6 +25,12 @@ export function ReceiptsView() {
       r.client_name.toLowerCase().includes(search.toLowerCase()) ||
       (r.rail || "").toLowerCase().includes(search.toLowerCase())
   );
+
+  const receiptsPagination = usePagination(filtered, {
+    initialPageSize: 15,
+    pageSizeOptions: [15, 25, 50, 100],
+    resetKey: search,
+  });
 
   const parseItems = (raw?: string | null) => {
     if (!raw) return [];
@@ -76,7 +83,7 @@ export function ReceiptsView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-white/5">
-              {filtered.map((r) => (
+              {receiptsPagination.pageItems.map((r) => (
                 <tr
                   key={r.id}
                   onClick={() => setSelected(r)}
@@ -99,6 +106,20 @@ export function ReceiptsView() {
           </table>
         )}
       </div>
+
+      <PaginationBar
+        currentPage={receiptsPagination.currentPage}
+        totalPages={receiptsPagination.totalPages}
+        totalItems={receiptsPagination.totalItems}
+        pageSize={receiptsPagination.pageSize}
+        pageSizeOptions={receiptsPagination.pageSizeOptions}
+        startIndex={receiptsPagination.startIndex}
+        endIndex={receiptsPagination.endIndex}
+        onPageChange={receiptsPagination.setPage}
+        onPageSizeChange={receiptsPagination.setPageSize}
+        itemLabel="receipts"
+        className="shrink-0"
+      />
 
       {selected && (
         <ReceiptActionModal

@@ -19,6 +19,7 @@ import {
   type LocalReceipt,
 } from "../lib/db";
 import { openSavedFile, revealSavedFile, saveFileToComputer } from "../lib/download";
+import { PaginationBar, usePagination } from "./PaginationBar";
 
 type PeriodKey = "today" | "yesterday" | "week" | "month" | "all";
 
@@ -231,9 +232,8 @@ export function SalesView() {
         : 0;
 
     const methods = Array.from(byMethod.values()).sort((a, b) => b.total - a.total);
-    const topItems = Array.from(byItem.values())
-      .sort((a, b) => b.revenue - a.revenue)
-      .slice(0, 10);
+    const allItems = Array.from(byItem.values()).sort((a, b) => b.revenue - a.revenue);
+    const topItems = allItems.slice(0, 10);
     const activity = Array.from(byBucket.values())
       .sort((a, b) => a.sortKey - b.sortKey)
       .slice(-14);
@@ -248,11 +248,18 @@ export function SalesView() {
       avgSale,
       currencies: Array.from(byCurrency.entries()),
       methods,
+      allItems,
       topItems,
       activity,
       maxActivity,
     };
   }, [filtered, period, primaryCurrency, productCostLookup]);
+
+  const itemsPagination = usePagination(stats.allItems, {
+    initialPageSize: 10,
+    pageSizeOptions: [10, 25, 50],
+    resetKey: period,
+  });
 
   const orgName = user?.organizationName || "DoneAsap POS";
 
@@ -642,27 +649,28 @@ export function SalesView() {
           <div>
             <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
               <Package className="w-4 h-4 text-yellow-400" />
-              <span>Top-Selling Items</span>
+              <span>Items Sold ({stats.allItems.length})</span>
             </h2>
             <p className="text-[11px] text-slate-400">
-              Best performers by revenue in {PERIOD_LABELS[period].toLowerCase()}
+              Ranked by revenue in {PERIOD_LABELS[period].toLowerCase()}
             </p>
           </div>
 
-          {stats.topItems.length === 0 ? (
+          {stats.allItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400">
               No itemized sales recorded for {PERIOD_LABELS[period].toLowerCase()}.
             </div>
           ) : (
-            <div className="divide-y divide-white/5">
-              {stats.topItems.map((it, idx) => (
-                <div key={it.name} className="py-2.5 flex items-center justify-between gap-3 text-xs">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="w-5 h-5 rounded-md bg-white/5 text-slate-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
-                      {idx + 1}
-                    </span>
-                    <span className="font-semibold text-white truncate">{it.name}</span>
-                  </div>
+            <>
+              <div className="divide-y divide-white/5">
+                {itemsPagination.pageItems.map((it, idx) => (
+                  <div key={it.name} className="py-2.5 flex items-center justify-between gap-3 text-xs">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="w-5 h-5 rounded-md bg-white/5 text-slate-400 font-mono text-[10px] font-bold flex items-center justify-center shrink-0">
+                        {itemsPagination.startIndex + idx + 1}
+                      </span>
+                      <span className="font-semibold text-white truncate">{it.name}</span>
+                    </div>
                   <div className="flex items-center gap-4 shrink-0">
                     <span className="text-slate-400 font-mono">{it.qty} sold</span>
                     <div className="text-right min-w-[100px]">
@@ -691,7 +699,20 @@ export function SalesView() {
                   </div>
                 </div>
               ))}
-            </div>
+              </div>
+              <PaginationBar
+                currentPage={itemsPagination.currentPage}
+                totalPages={itemsPagination.totalPages}
+                totalItems={itemsPagination.totalItems}
+                pageSize={itemsPagination.pageSize}
+                pageSizeOptions={itemsPagination.pageSizeOptions}
+                startIndex={itemsPagination.startIndex}
+                endIndex={itemsPagination.endIndex}
+                onPageChange={itemsPagination.setPage}
+                onPageSizeChange={itemsPagination.setPageSize}
+                itemLabel="items"
+              />
+            </>
           )}
         </div>
       </div>

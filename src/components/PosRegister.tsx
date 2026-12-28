@@ -25,6 +25,7 @@ import {
   enqueueOfflineProductUpdate,
 } from "../lib/sync";
 import { ReceiptActionModal, type ReceiptPayload } from "./ReceiptActionModal";
+import { PaginationBar, usePagination } from "./PaginationBar";
 
 interface CustomCartItem {
   id: string;
@@ -89,6 +90,12 @@ export function PosRegister() {
       p.name.toLowerCase().includes(search.toLowerCase()) ||
       (p.sku || "").toLowerCase().includes(search.toLowerCase())
   );
+
+  const productsPagination = usePagination(filtered, {
+    initialPageSize: 18,
+    pageSizeOptions: [18, 24, 36, 60],
+    resetKey: search,
+  });
 
   const adjustQty = (id: string, delta: number) => {
     setCart((prev) => {
@@ -438,7 +445,7 @@ export function PosRegister() {
             </div>
           ) : (
             <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
-              {filtered.map((item) => {
+              {productsPagination.pageItems.map((item) => {
                 const qty = cart[item.id] || 0;
                 const isLow =
                   item.track_inventory === 1 && item.stock_quantity <= item.low_stock_threshold;
@@ -519,6 +526,19 @@ export function PosRegister() {
             </div>
           )}
         </div>
+        <PaginationBar
+          currentPage={productsPagination.currentPage}
+          totalPages={productsPagination.totalPages}
+          totalItems={productsPagination.totalItems}
+          pageSize={productsPagination.pageSize}
+          pageSizeOptions={productsPagination.pageSizeOptions}
+          startIndex={productsPagination.startIndex}
+          endIndex={productsPagination.endIndex}
+          onPageChange={productsPagination.setPage}
+          onPageSizeChange={productsPagination.setPageSize}
+          itemLabel="products"
+          className="shrink-0"
+        />
       </div>
 
       {/* RIGHT 35%: Always-Visible Counter Cart & Checkout */}
