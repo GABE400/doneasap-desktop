@@ -74,7 +74,13 @@ export async function enqueueOfflinePosSale(input: {
   rail: string;
   cashTendered?: number | null;
   changeGiven?: number | null;
-  items: Array<{ productId?: string; description: string; quantity: number; unitPrice: number }>;
+  items: Array<{
+    productId?: string;
+    description: string;
+    quantity: number;
+    unitPrice: number;
+    costPrice?: number;
+  }>;
 }): Promise<{ mutationId: string; localReceiptId: string; receiptNumber: string; totalAmount: number }> {
   const mutationId = `mut_pos_${generateUuid()}`;
   const localReceiptId = `local_rcp_${generateUuid()}`;
@@ -146,6 +152,7 @@ export async function enqueueOfflineProductCreate(input: {
   name: string;
   sku?: string;
   unitPrice: number;
+  costPrice?: number;
   currency: string;
   stockQuantity: number;
   category?: string;
@@ -153,6 +160,7 @@ export async function enqueueOfflineProductCreate(input: {
   const mutationId = `mut_prd_${generateUuid()}`;
   const prodId = `PRD-${Math.random().toString(36).slice(2, 8).toUpperCase()}`;
   const now = new Date().toISOString();
+  const cleanCost = Math.max(0, Number(input.costPrice || 0));
 
   await upsertLocalProduct({
     id: prodId,
@@ -160,6 +168,7 @@ export async function enqueueOfflineProductCreate(input: {
     name: input.name.trim(),
     category: input.category?.trim() || "General",
     unit_price: Number(input.unitPrice || 0),
+    cost_price: cleanCost,
     currency: input.currency.toUpperCase(),
     track_inventory: 1,
     stock_quantity: Math.max(0, Math.round(Number(input.stockQuantity || 0))),
@@ -178,6 +187,7 @@ export async function enqueueOfflineProductCreate(input: {
       sku: input.sku?.trim() || undefined,
       category: input.category?.trim() || "General",
       unitPrice: Number(input.unitPrice || 0),
+      costPrice: cleanCost,
       currency: input.currency.toUpperCase(),
       trackInventory: true,
       stockQuantity: Math.max(0, Math.round(Number(input.stockQuantity || 0))),
@@ -220,18 +230,21 @@ export async function enqueueOfflineProductUpdate(input: {
   name: string;
   sku?: string | null;
   unitPrice: number;
+  costPrice?: number;
   stockQuantity: number;
   previousStockQuantity: number;
 }): Promise<void> {
   const now = new Date().toISOString();
   const cleanStock = Math.max(0, Math.round(Number(input.stockQuantity || 0)));
   const cleanPrev = Math.max(0, Math.round(Number(input.previousStockQuantity || 0)));
+  const cleanCost = Math.max(0, Number(input.costPrice || 0));
   const delta = cleanStock - cleanPrev;
 
   await updateLocalProductFields(input.id, {
     name: input.name.trim(),
     sku: input.sku?.trim() || null,
     unit_price: Number(input.unitPrice || 0),
+    cost_price: cleanCost,
     stock_quantity: cleanStock,
     track_inventory: 1,
   });
@@ -245,6 +258,7 @@ export async function enqueueOfflineProductUpdate(input: {
       name: input.name.trim(),
       sku: input.sku?.trim() || null,
       unitPrice: Number(input.unitPrice || 0),
+      costPrice: cleanCost,
       trackInventory: true,
       // Only send absolute stockQuantity if there's no relative delta; otherwise stock_delta below handles it atomically
       ...(delta === 0 ? { stockQuantity: cleanStock } : {}),
@@ -427,6 +441,7 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
       name: p.name || "Product",
       category: p.category || "General",
       unit_price: Number(p.unit_price ?? p.unitPrice ?? 0),
+      cost_price: Number(p.cost_price ?? p.costPrice ?? 0),
       currency: String(p.currency || "USD").toUpperCase(),
       track_inventory: trackInv,
       stock_quantity: effectiveStock,

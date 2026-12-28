@@ -7,6 +7,7 @@ export interface LocalProduct {
   name: string;
   category: string | null;
   unit_price: number;
+  cost_price: number;
   currency: string;
   track_inventory: number;
   stock_quantity: number;
@@ -67,6 +68,7 @@ async function getSqliteDb(): Promise<Database | null> {
             name TEXT NOT NULL,
             category TEXT,
             unit_price REAL NOT NULL DEFAULT 0,
+            cost_price REAL NOT NULL DEFAULT 0,
             currency TEXT NOT NULL DEFAULT 'USD',
             track_inventory INTEGER NOT NULL DEFAULT 1,
             stock_quantity INTEGER NOT NULL DEFAULT 0,
@@ -75,6 +77,9 @@ async function getSqliteDb(): Promise<Database | null> {
             updated_at TEXT
           );
         `);
+        await db
+          .execute(`ALTER TABLE products ADD COLUMN cost_price REAL NOT NULL DEFAULT 0`)
+          .catch(() => {});
         await db.execute(`
           CREATE TABLE IF NOT EXISTS clients (
             id TEXT PRIMARY KEY NOT NULL,
@@ -197,23 +202,26 @@ export async function listLocalProducts(): Promise<LocalProduct[]> {
 }
 
 export async function upsertLocalProduct(p: LocalProduct): Promise<void> {
+  const cleanCost = Number.isFinite(Number(p.cost_price)) ? Math.max(0, Number(p.cost_price)) : 0;
+  const normalized: LocalProduct = { ...p, cost_price: cleanCost };
   const db = await getSqliteDb();
   if (!db) {
-    const list = lsRead<LocalProduct[]>("products", []).filter((x) => x.id !== p.id);
-    list.push(p);
+    const list = lsRead<LocalProduct[]>("products", []).filter((x) => x.id !== normalized.id);
+    list.push(normalized);
     lsWrite("products", list);
     return;
   }
   await db.execute(
     `INSERT INTO products (
-       id, sku, name, category, unit_price, currency,
+       id, sku, name, category, unit_price, cost_price, currency,
        track_inventory, stock_quantity, low_stock_threshold, unit_label, updated_at
-     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12)
      ON CONFLICT(id) DO UPDATE SET
        sku = excluded.sku,
        name = excluded.name,
        category = excluded.category,
        unit_price = excluded.unit_price,
+       cost_price = excluded.cost_price,
        currency = excluded.currency,
        track_inventory = excluded.track_inventory,
        stock_quantity = excluded.stock_quantity,
@@ -221,17 +229,18 @@ export async function upsertLocalProduct(p: LocalProduct): Promise<void> {
        unit_label = excluded.unit_label,
        updated_at = excluded.updated_at`,
     [
-      p.id,
-      p.sku,
-      p.name,
-      p.category,
-      p.unit_price,
-      p.currency,
-      p.track_inventory,
-      p.stock_quantity,
-      p.low_stock_threshold,
-      p.unit_label,
-      p.updated_at,
+      normalized.id,
+      normalized.sku,
+      normalized.name,
+      normalized.category,
+      normalized.unit_price,
+      normalized.cost_price,
+      normalized.currency,
+      normalized.track_inventory,
+      normalized.stock_quantity,
+      normalized.low_stock_threshold,
+      normalized.unit_label,
+      normalized.updated_at,
     ]
   );
 }
@@ -300,6 +309,7 @@ export async function updateLocalProductFields(
     name?: string;
     sku?: string | null;
     unit_price?: number;
+    cost_price?: number;
     stock_quantity?: number;
     track_inventory?: number;
   }
@@ -315,6 +325,7 @@ export async function updateLocalProductFields(
         name: fields.name !== undefined ? fields.name : p.name,
         sku: fields.sku !== undefined ? fields.sku : p.sku,
         unit_price: fields.unit_price !== undefined ? fields.unit_price : p.unit_price,
+        cost_price: fields.cost_price !== undefined ? fields.cost_price : Number(p.cost_price || 0),
         stock_quantity:
           fields.stock_quantity !== undefined
             ? Math.max(0, Math.round(fields.stock_quantity))
@@ -341,6 +352,7 @@ export async function updateLocalProductFields(
     name: fields.name !== undefined ? fields.name : current.name,
     sku: fields.sku !== undefined ? fields.sku : current.sku,
     unit_price: fields.unit_price !== undefined ? fields.unit_price : current.unit_price,
+    cost_price: fields.cost_price !== undefined ? fields.cost_price : Number(current.cost_price || 0),
     stock_quantity:
       fields.stock_quantity !== undefined
         ? Math.max(0, Math.round(fields.stock_quantity))

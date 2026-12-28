@@ -51,8 +51,12 @@ export function PosRegister() {
   const [editingProd, setEditingProd] = useState<LocalProduct | null>(null);
   const [prodName, setProdName] = useState("");
   const [prodSku, setProdSku] = useState("");
+  const [prodOrderPrice, setProdOrderPrice] = useState("");
   const [prodPrice, setProdPrice] = useState("");
   const [prodStock, setProdStock] = useState("10");
+  const [bulkCalcOpen, setBulkCalcOpen] = useState(false);
+  const [bulkTotalCost, setBulkTotalCost] = useState("");
+  const [bulkQty, setBulkQty] = useState("");
   const [prodError, setProdError] = useState<string | null>(null);
   const [savingProd, setSavingProd] = useState(false);
 
@@ -121,6 +125,7 @@ export function PosRegister() {
           description: prod.name,
           quantity: qty,
           unitPrice: Number(prod.unit_price || 0),
+          costPrice: Number(prod.cost_price || 0),
           currency: baseCurrency,
         };
       })
@@ -130,6 +135,7 @@ export function PosRegister() {
       description: c.description,
       quantity: c.quantity,
       unitPrice: c.unitPrice,
+      costPrice: 0,
       currency: baseCurrency,
     })),
   ];
@@ -245,8 +251,12 @@ export function PosRegister() {
     setEditingProd(null);
     setProdName("");
     setProdSku("");
+    setProdOrderPrice("");
     setProdPrice("");
     setProdStock("10");
+    setBulkCalcOpen(false);
+    setBulkTotalCost("");
+    setBulkQty("");
     setProdError(null);
     setProdModalOpen(true);
   };
@@ -255,8 +265,12 @@ export function PosRegister() {
     setEditingProd(p);
     setProdName(p.name);
     setProdSku(p.sku || "");
+    setProdOrderPrice(Number(p.cost_price || 0) > 0 ? String(p.cost_price) : "");
     setProdPrice(String(p.unit_price));
     setProdStock(String(p.stock_quantity));
+    setBulkCalcOpen(false);
+    setBulkTotalCost("");
+    setBulkQty("");
     setProdError(null);
     setProdModalOpen(true);
   };
@@ -294,13 +308,20 @@ export function PosRegister() {
     e.preventDefault();
     setProdError(null);
     const price = Number(prodPrice.replace(/[^0-9.]/g, ""));
+    const orderPrice = prodOrderPrice.trim()
+      ? Number(prodOrderPrice.replace(/[^0-9.]/g, ""))
+      : 0;
     const stock = Math.max(0, Math.round(Number(prodStock.replace(/[^0-9]/g, "")) || 0));
     if (!prodName.trim()) {
       setProdError("Enter a product name.");
       return;
     }
     if (!Number.isFinite(price) || price <= 0) {
-      setProdError("Enter a valid price greater than 0.");
+      setProdError("Enter a valid unit selling price greater than 0.");
+      return;
+    }
+    if (!Number.isFinite(orderPrice) || orderPrice < 0) {
+      setProdError("Order price must be 0 or greater.");
       return;
     }
 
@@ -311,6 +332,7 @@ export function PosRegister() {
           name: prodName.trim(),
           sku: prodSku.trim() || undefined,
           unitPrice: price,
+          costPrice: Number(orderPrice.toFixed(2)),
           currency: baseCurrency,
           stockQuantity: stock,
         });
@@ -329,6 +351,7 @@ export function PosRegister() {
         name: prodName.trim(),
         sku: prodSku.trim() || null,
         unitPrice: price,
+        costPrice: Number(orderPrice.toFixed(2)),
         stockQuantity: stock,
         previousStockQuantity: Number(editingProd.stock_quantity || 0),
       });
@@ -757,28 +780,135 @@ export function PosRegister() {
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1">
                 <label className="text-[11px] font-bold uppercase text-slate-400">
-                  Price ({baseCurrency}) *
+                  Order Price ({baseCurrency})
                 </label>
                 <input
-                  value={prodPrice}
-                  onChange={(e) => setProdPrice(e.target.value)}
-                  placeholder="0.00"
+                  value={prodOrderPrice}
+                  onChange={(e) => setProdOrderPrice(e.target.value)}
+                  placeholder="Buying cost / unit"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
                 />
               </div>
               <div className="space-y-1">
                 <label className="text-[11px] font-bold uppercase text-slate-400">
-                  Stock Quantity
+                  Unit Price ({baseCurrency}) *
                 </label>
                 <input
-                  type="number"
-                  min={0}
-                  value={prodStock}
-                  onChange={(e) => setProdStock(e.target.value)}
-                  placeholder="0"
+                  value={prodPrice}
+                  onChange={(e) => setProdPrice(e.target.value)}
+                  placeholder="Selling price / unit"
                   className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
                 />
               </div>
+            </div>
+
+            {/* Live Unit Profit / Margin preview */}
+            {(() => {
+              const unitNum = Number(prodPrice.replace(/[^0-9.]/g, "")) || 0;
+              const orderNum = Number(prodOrderPrice.replace(/[^0-9.]/g, "")) || 0;
+              if (unitNum <= 0 || orderNum <= 0) return null;
+              const profit = Number((unitNum - orderNum).toFixed(2));
+              const marginPct = unitNum > 0 ? Math.round((profit / unitNum) * 1000) / 10 : 0;
+              const isLoss = profit < 0;
+              return (
+                <div
+                  className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center justify-between gap-2 ${
+                    isLoss
+                      ? "bg-red-500/15 border-red-500/35 text-red-300"
+                      : "bg-emerald-500/10 border-emerald-500/30 text-emerald-300"
+                  }`}
+                >
+                  <span>
+                    {isLoss ? "Selling below order price!" : "Profit per Unit"}
+                  </span>
+                  <span className="font-mono font-extrabold">
+                    {profit >= 0 ? "+" : "-"}
+                    {baseCurrency} {Math.abs(profit).toLocaleString()} ({marginPct}%)
+                  </span>
+                </div>
+              );
+            })()}
+
+            {/* Optional Bulk / Carton Order Price Calculator */}
+            <div className="rounded-2xl bg-white/[0.03] border border-white/10 p-3 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => setBulkCalcOpen((v) => !v)}
+                className="w-full flex items-center justify-between text-[11px] font-bold text-slate-300 hover:text-yellow-300 cursor-pointer"
+              >
+                <span>Bought in bulk / carton? Calculate unit order price</span>
+                <span className="text-yellow-400">{bulkCalcOpen ? "Hide" : "Calculator"}</span>
+              </button>
+              {bulkCalcOpen && (
+                <div className="space-y-2 pt-1">
+                  <div className="grid grid-cols-2 gap-2">
+                    <input
+                      value={bulkTotalCost}
+                      onChange={(e) => setBulkTotalCost(e.target.value)}
+                      placeholder={`Total order (${baseCurrency})`}
+                      className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
+                    />
+                    <input
+                      type="number"
+                      min={1}
+                      value={bulkQty}
+                      onChange={(e) => setBulkQty(e.target.value)}
+                      placeholder="Units in order"
+                      className="px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
+                    />
+                  </div>
+                  {(() => {
+                    const tot = Number(bulkTotalCost.replace(/[^0-9.]/g, "")) || 0;
+                    const q = Math.round(Number(bulkQty.replace(/[^0-9]/g, "")) || 0);
+                    const perUnit = tot > 0 && q > 0 ? Number((tot / q).toFixed(2)) : 0;
+                    return (
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="text-slate-400">
+                          {perUnit > 0 ? (
+                            <>
+                              Unit Order Price:{" "}
+                              <strong className="text-white font-mono">
+                                {baseCurrency} {perUnit.toLocaleString()}
+                              </strong>
+                            </>
+                          ) : (
+                            "Enter total cost & quantity"
+                          )}
+                        </span>
+                        <button
+                          type="button"
+                          disabled={perUnit <= 0}
+                          onClick={() => {
+                            if (perUnit <= 0) return;
+                            setProdOrderPrice(String(perUnit));
+                            if (!editingProd && q > 0) {
+                              setProdStock(String(q));
+                            }
+                            setBulkCalcOpen(false);
+                          }}
+                          className="px-2.5 py-1 rounded-lg bg-yellow-400/20 hover:bg-yellow-400/30 border border-yellow-400/40 text-yellow-300 font-bold text-[11px] cursor-pointer disabled:opacity-40"
+                        >
+                          Apply{!editingProd && q > 0 ? ` (+${q} stock)` : ""}
+                        </button>
+                      </div>
+                    );
+                  })()}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1">
+              <label className="text-[11px] font-bold uppercase text-slate-400">
+                Stock Quantity
+              </label>
+              <input
+                type="number"
+                min={0}
+                value={prodStock}
+                onChange={(e) => setProdStock(e.target.value)}
+                placeholder="0"
+                className="w-full px-3.5 py-2.5 rounded-xl bg-white/5 border border-white/10 text-sm text-white focus:outline-none focus:border-yellow-400"
+              />
             </div>
 
             {/* Quick +Qty Stock Adder inside Edit/Add modal */}

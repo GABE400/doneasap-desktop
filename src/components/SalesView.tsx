@@ -12,7 +12,12 @@ import {
   Wallet,
 } from "lucide-react";
 import { useAuth } from "../lib/auth-context";
-import { listLocalReceipts, type LocalReceipt } from "../lib/db";
+import {
+  listLocalProducts,
+  listLocalReceipts,
+  type LocalProduct,
+  type LocalReceipt,
+} from "../lib/db";
 import { openSavedFile, revealSavedFile, saveFileToComputer } from "../lib/download";
 
 type PeriodKey = "today" | "yesterday" | "week" | "month" | "all";
@@ -93,6 +98,7 @@ function normalizeMethod(rail?: string | null): string {
 export function SalesView() {
   const { user, baseCurrency, pendingCount, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
+  const [products, setProducts] = useState<LocalProduct[]>([]);
   const [period, setPeriod] = useState<PeriodKey>("today");
   const [notice, setNotice] = useState<{ text: string; savedPath?: string; isError?: boolean } | null>(
     null
@@ -101,6 +107,9 @@ export function SalesView() {
   useEffect(() => {
     listLocalReceipts(2000)
       .then((rows) => setReceipts(rows))
+      .catch(() => {});
+    listLocalProducts()
+      .then((rows) => setProducts(rows))
       .catch(() => {});
   }, [syncVersion]);
 
@@ -111,11 +120,39 @@ export function SalesView() {
 
   const primaryCurrency = baseCurrency || "USD";
 
+  const productCostLookup = useMemo(() => {
+    const byId = new Map<string, number>();
+    const byName = new Map<string, number>();
+    for (const p of products) {
+      const c = Number(p.cost_price || 0);
+      if (c > 0) {
+        byId.set(p.id, c);
+        byName.set(p.name.trim().toLowerCase(), c);
+      }
+    }
+    return { byId, byName };
+  }, [products]);
+
+  const resolveItemCost = (it: Record<string, unknown>): number => {
+    const snap = Number(it.costPrice ?? it.cost_price ?? 0);
+    if (Number.isFinite(snap) && snap > 0) return snap;
+    const pid = String(it.productId ?? it.product_id ?? "").trim();
+    if (pid && productCostLookup.byId.has(pid)) {
+      return productCostLookup.byId.get(pid) || 0;
+    }
+    const nm = String(it.description || "").trim().toLowerCase();
+    if (nm && productCostLookup.byName.has(nm)) {
+      return productCostLookup.byName.get(nm) || 0;
+    }
+    return 0;
+  };
+
   const stats = useMemo(() => {
     let totalRevenue = 0;
+    let totalCost = 0;
     const byCurrency = new Map<string, number>();
     const byMethod = new Map<string, { method: string; count: number; total: number }>();
-    const byItem = new Map<string, { name: string; qty: number; revenue: number }>();
+    const byItem = new Map<string, { name: string; qty: number; revenue: number; cost: number; profit: number }>();
     const byBucket = new Map<string, { label: string; total: number; count: number; sortKey: number }>();
 
     for (const r of filtered) {
@@ -139,9 +176,15 @@ export function SalesView() {
               const name = String(it.description || "Counter Item").trim();
               const qty = Number(it.quantity || 1);
               const unit = Number(it.unitPrice ?? it.rate ?? 0);
-              const prev = byItem.get(name) || { name, qty: 0, revenue: 0 };
+              const unitCost = resolveItemCost(it as Record<string, unknown>);
+              const lineRev = qty * unit;
+              const lineCost = qty * unitCost;
+              totalCost += lineCost;
+              const prev = byItem.get(name) || { name, qty: 0, revenue: 0, cost: 0, profit: 0 };
               prev.qty += qty;
-              prev.revenue += qty * unit;
+              prev.revenue += lineRev;
+              prev.cost += lineCost;
+              prev.profit = prev.revenue - prev.cost;
               byItem.set(name, prev);
             }
           }
@@ -181,6 +224,11 @@ export function SalesView() {
 
     const txCount = filtered.length;
     const avgSale = txCount > 0 ? totalRevenue / txCount : 0;
+    const grossProfit = totalRevenue - totalCost;
+    const profitMarginPct =
+      totalRevenue > 0 && totalCost > 0
+        ? Math.round((grossProfit / totalRevenue) * 1000) / 10
+        : 0;
 
     const methods = Array.from(byMethod.values()).sort((a, b) => b.total - a.total);
     const topItems = Array.from(byItem.values())
@@ -193,6 +241,9 @@ export function SalesView() {
 
     return {
       totalRevenue,
+      totalCost,
+      grossProfit,
+      profitMarginPct,
       txCount,
       avgSale,
       currencies: Array.from(byCurrency.entries()),
@@ -201,7 +252,7 @@ export function SalesView() {
       activity,
       maxActivity,
     };
-  }, [filtered, period, primaryCurrency]);
+  }, [filtered, period, primaryCurrency, productCostLookup]);
 
   const orgName = user?.organizationName || "DoneAsap POS";
 
@@ -257,6 +308,12 @@ export function SalesView() {
     <div class="divider"></div>
     <table>
       <tr><td>Total Sales</td><td style="text-align:right" class="total">${escapeHtml(primaryCurrency)} ${stats.totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
+      ${
+        stats.totalCost > 0
+          ? `<tr><td>Order Cost (COGS)</td><td style="text-align:right">${escapeHtml(primaryCurrency)} ${stats.totalCost.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
+             <tr><td>Gross Profit (${stats.profitMarginPct}%)</td><td style="text-align:right;font-weight:700">${escapeHtml(primaryCurrency)} ${stats.grossProfit.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>`
+          : ""
+      }
       <tr><td>Transactions</td><td style="text-align:right;font-weight:700">${stats.txCount}</td></tr>
       <tr><td>Average Ticket</td><td style="text-align:right">${escapeHtml(primaryCurrency)} ${stats.avgSale.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
       <tr><td>Pending Syncs</td><td style="text-align:right">${pendingCount}</td></tr>
@@ -294,9 +351,20 @@ export function SalesView() {
   };
 
   const handleExportCsv = async () => {
-    const headers = ["Receipt #", "Date", "Customer", "Payment Method", "Currency", "Amount", "Items"];
+    const headers = [
+      "Receipt #",
+      "Date",
+      "Customer",
+      "Payment Method",
+      "Currency",
+      "Sales Amount",
+      "Order Cost",
+      "Gross Profit",
+      "Items",
+    ];
     const rows = filtered.map((r) => {
       let itemSummary = "";
+      let receiptCost = 0;
       if (r.items_json) {
         try {
           const arr = JSON.parse(r.items_json);
@@ -304,18 +372,26 @@ export function SalesView() {
             itemSummary = arr
               .map((it: any) => `${it.description || "Item"} x${it.quantity || 1}`)
               .join("; ");
+            for (const it of arr) {
+              const qty = Number(it.quantity || 1);
+              receiptCost += qty * resolveItemCost(it as Record<string, unknown>);
+            }
           }
         } catch {
           // ignore
         }
       }
+      const rev = Number(r.amount || 0);
+      const profit = rev - receiptCost;
       return [
         r.receipt_number,
         new Date(r.created_at).toISOString(),
         r.client_name,
         normalizeMethod(r.rail),
         r.currency,
-        Number(r.amount || 0).toFixed(2),
+        rev.toFixed(2),
+        receiptCost.toFixed(2),
+        profit.toFixed(2),
         itemSummary,
       ]
         .map(csvEscape)
@@ -468,17 +544,27 @@ export function SalesView() {
 
         <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
           <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-            <span>Average Sale</span>
+            <span>Gross Profit ({PERIOD_LABELS[period]})</span>
             <TrendingUp className="w-4 h-4 text-emerald-400" />
           </div>
-          <div className="text-2xl font-extrabold text-white mt-2">
+          <div
+            className={`text-2xl font-extrabold mt-2 ${
+              stats.totalCost > 0 && stats.grossProfit < 0 ? "text-red-400" : "text-emerald-400"
+            }`}
+          >
             {primaryCurrency}{" "}
-            {stats.avgSale.toLocaleString(undefined, {
+            {stats.grossProfit.toLocaleString(undefined, {
               minimumFractionDigits: 2,
               maximumFractionDigits: 2,
             })}
           </div>
-          <div className="text-[11px] text-slate-400 mt-1">Per walk-in receipt</div>
+          <div className="text-[11px] text-slate-400 mt-1">
+            {stats.totalCost > 0
+              ? `Order cost ${primaryCurrency} ${stats.totalCost.toLocaleString(undefined, {
+                  maximumFractionDigits: 2,
+                })} · ${stats.profitMarginPct}% margin`
+              : "Set product Order Prices to track profit"}
+          </div>
         </div>
 
         <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
@@ -488,7 +574,11 @@ export function SalesView() {
           </div>
           <div className="text-2xl font-extrabold text-white mt-2">{pendingCount}</div>
           <div className="text-[11px] text-slate-400 mt-1">
-            {pendingCount === 0 ? "All sales synced to cloud" : "Will auto-sync when online"}
+            {pendingCount === 0
+              ? `Avg ticket ${primaryCurrency} ${stats.avgSale.toLocaleString(undefined, {
+                  maximumFractionDigits: 2,
+                })}`
+              : "Will auto-sync when online"}
           </div>
         </div>
       </div>
@@ -575,13 +665,29 @@ export function SalesView() {
                   </div>
                   <div className="flex items-center gap-4 shrink-0">
                     <span className="text-slate-400 font-mono">{it.qty} sold</span>
-                    <span className="font-extrabold text-white min-w-[90px] text-right">
-                      {primaryCurrency}{" "}
-                      {it.revenue.toLocaleString(undefined, {
-                        minimumFractionDigits: 2,
-                        maximumFractionDigits: 2,
-                      })}
-                    </span>
+                    <div className="text-right min-w-[100px]">
+                      <div className="font-extrabold text-white">
+                        {primaryCurrency}{" "}
+                        {it.revenue.toLocaleString(undefined, {
+                          minimumFractionDigits: 2,
+                          maximumFractionDigits: 2,
+                        })}
+                      </div>
+                      {it.cost > 0 && (
+                        <div
+                          className={`text-[10px] font-mono ${
+                            it.profit < 0 ? "text-red-400" : "text-emerald-400"
+                          }`}
+                        >
+                          {it.profit >= 0 ? "+" : "-"}
+                          {primaryCurrency}{" "}
+                          {Math.abs(it.profit).toLocaleString(undefined, {
+                            maximumFractionDigits: 2,
+                          })}{" "}
+                          profit
+                        </div>
+                      )}
+                    </div>
                   </div>
                 </div>
               ))}
@@ -646,6 +752,22 @@ export function SalesView() {
             {primaryCurrency} {stats.totalRevenue.toFixed(2)}
           </span>
         </div>
+        {stats.totalCost > 0 && (
+          <>
+            <div className="flex justify-between">
+              <span>Order Cost (COGS)</span>
+              <span>
+                {primaryCurrency} {stats.totalCost.toFixed(2)}
+              </span>
+            </div>
+            <div className="flex justify-between font-bold">
+              <span>Gross Profit ({stats.profitMarginPct}%)</span>
+              <span>
+                {primaryCurrency} {stats.grossProfit.toFixed(2)}
+              </span>
+            </div>
+          </>
+        )}
         <div className="flex justify-between">
           <span>Transactions</span>
           <span>{stats.txCount}</span>
