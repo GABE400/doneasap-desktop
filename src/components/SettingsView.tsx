@@ -1,7 +1,8 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { Building2, CreditCard, Download, ExternalLink, LogOut, RefreshCw, Save } from "lucide-react";
 import { apiFetch, openExternalUrl } from "../lib/api";
 import { useAuth } from "../lib/auth-context";
+import { getSyncMeta, setSyncMeta } from "../lib/db";
 import {
   APP_VERSION,
   checkForAppUpdate,
@@ -10,6 +11,48 @@ import {
 } from "../lib/updater";
 
 const CURRENCIES = ["USD", "ZMW", "ZAR", "KES", "NGN", "GBP", "EUR"] as const;
+const BRANDING_LS_KEY = "doneasap_pos_shop_branding";
+
+interface CachedShopBranding {
+  userId: string;
+  name: string;
+  country: string;
+  address: string;
+  baseCurrency: string;
+  taxId: string;
+  defaultTaxRate: string;
+}
+
+let memoryBrandingCache: CachedShopBranding | null = null;
+
+function readCachedBranding(userId?: string): CachedShopBranding | null {
+  if (!userId) return null;
+  if (memoryBrandingCache && memoryBrandingCache.userId === userId) {
+    return memoryBrandingCache;
+  }
+  try {
+    const raw = window.localStorage.getItem(BRANDING_LS_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as CachedShopBranding;
+    if (parsed && parsed.userId === userId) {
+      memoryBrandingCache = parsed;
+      return parsed;
+    }
+  } catch {
+    // ignore storage errors
+  }
+  return null;
+}
+
+function writeCachedBranding(snapshot: CachedShopBranding): void {
+  memoryBrandingCache = snapshot;
+  try {
+    window.localStorage.setItem(BRANDING_LS_KEY, JSON.stringify(snapshot));
+  } catch {
+    // ignore storage errors
+  }
+  setSyncMeta("shop_branding", JSON.stringify(snapshot)).catch(() => {});
+}
 
 export function SettingsView() {
   const {
@@ -26,12 +69,16 @@ export function SettingsView() {
     logout,
   } = useAuth();
 
-  const [name, setName] = useState(user?.organizationName || "");
-  const [country, setCountry] = useState("");
-  const [address, setAddress] = useState("");
-  const [baseCurrency, setBaseCurrency] = useState(ctxBaseCurrency || user?.baseCurrency || "USD");
-  const [taxId, setTaxId] = useState("");
-  const [defaultTaxRate, setDefaultTaxRate] = useState("0");
+  const initialCache = readCachedBranding(user?.id);
+  const [name, setName] = useState(initialCache?.name || user?.organizationName || "");
+  const [country, setCountry] = useState(initialCache?.country || "");
+  const [address, setAddress] = useState(initialCache?.address || "");
+  const [baseCurrency, setBaseCurrency] = useState(
+    initialCache?.baseCurrency || ctxBaseCurrency || user?.baseCurrency || "USD"
+  );
+  const [taxId, setTaxId] = useState(initialCache?.taxId || "");
+  const [defaultTaxRate, setDefaultTaxRate] = useState(initialCache?.defaultTaxRate || "0");
+  const isDirtyRef = useRef(false);
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -71,30 +118,83 @@ export function SettingsView() {
     }
   };
 
+  // Hydrate from SQLite cache first (offline-safe, zero blank flash), then silently refresh from server
   useEffect(() => {
-    if (!isOnline) return;
+    let active = true;
+    const uid = user?.id;
+    if (!uid) return;
+
+    if (!readCachedBranding(uid)) {
+      getSyncMeta("shop_branding")
+        .then((raw) => {
+          if (!active || !raw || isDirtyRef.current) return;
+          const parsed = JSON.parse(raw) as CachedShopBranding;
+          if (parsed && parsed.userId === uid) {
+            memoryBrandingCache = parsed;
+            setName(parsed.name || "");
+            setCountry(parsed.country || "");
+            setAddress(parsed.address || "");
+            setBaseCurrency(parsed.baseCurrency || ctxBaseCurrency || "USD");
+            setTaxId(parsed.taxId || "");
+            setDefaultTaxRate(parsed.defaultTaxRate || "0");
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (!isOnline) return () => { active = false; };
+
     apiFetch<{ organization?: any }>("/api/settings/branding")
       .then((res) => {
+        if (!active) return;
         const org = res.data?.organization;
         if (!org) return;
-        setName(org.name || "");
-        setCountry(org.country || "");
-        setAddress(org.address || "");
         const nextCurr = (org.base_currency || ctxBaseCurrency || "USD").toUpperCase();
-        setBaseCurrency(nextCurr);
+        const fresh: CachedShopBranding = {
+          userId: uid,
+          name: org.name || "",
+          country: org.country || "",
+          address: org.address || "",
+          baseCurrency: nextCurr,
+          taxId: org.tax_id || "",
+          defaultTaxRate: String(org.default_tax_rate ?? 0),
+        };
+        writeCachedBranding(fresh);
+        if (!isDirtyRef.current) {
+          setName(fresh.name);
+          setCountry(fresh.country);
+          setAddress(fresh.address);
+          setBaseCurrency(fresh.baseCurrency);
+          setTaxId(fresh.taxId);
+          setDefaultTaxRate(fresh.defaultTaxRate);
+        }
         updateBaseCurrency(nextCurr).catch(() => {});
-        setTaxId(org.tax_id || "");
-        setDefaultTaxRate(String(org.default_tax_rate ?? 0));
       })
       .catch(() => {});
-  }, [isOnline]);
+
+    return () => {
+      active = false;
+    };
+  }, [isOnline, user?.id]);
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     setStatusMsg(null);
     await updateBaseCurrency(baseCurrency);
+    if (user?.id) {
+      writeCachedBranding({
+        userId: user.id,
+        name: name.trim(),
+        country: country.trim(),
+        address: address.trim(),
+        baseCurrency,
+        taxId: taxId.trim(),
+        defaultTaxRate: String(Number(defaultTaxRate) || 0),
+      });
+    }
     if (!isOnline) {
-      setStatusMsg(`Currency updated to ${baseCurrency} locally. Connect online to sync shop details.`);
+      isDirtyRef.current = false;
+      setStatusMsg(`Settings cached locally (${baseCurrency}). Connect online to sync shop details.`);
       return;
     }
     if (!name.trim()) return;
@@ -112,6 +212,7 @@ export function SettingsView() {
     });
     setSaving(false);
     if (res.ok) {
+      isDirtyRef.current = false;
       await refreshUser();
       setStatusMsg(`Shop settings saved (${baseCurrency}) and synced across POS & Sales.`);
     } else {
@@ -222,7 +323,10 @@ export function SettingsView() {
               <label className="text-[11px] font-bold uppercase text-slate-400">Shop Name</label>
               <input
                 value={name}
-                onChange={(e) => setName(e.target.value)}
+                onChange={(e) => {
+                  isDirtyRef.current = true;
+                  setName(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
               />
             </div>
@@ -230,7 +334,10 @@ export function SettingsView() {
               <label className="text-[11px] font-bold uppercase text-slate-400">Country</label>
               <input
                 value={country}
-                onChange={(e) => setCountry(e.target.value)}
+                onChange={(e) => {
+                  isDirtyRef.current = true;
+                  setCountry(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
               />
             </div>
@@ -238,7 +345,10 @@ export function SettingsView() {
               <label className="text-[11px] font-bold uppercase text-slate-400">TPIN / Tax ID</label>
               <input
                 value={taxId}
-                onChange={(e) => setTaxId(e.target.value)}
+                onChange={(e) => {
+                  isDirtyRef.current = true;
+                  setTaxId(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
               />
             </div>
@@ -246,7 +356,10 @@ export function SettingsView() {
               <label className="text-[11px] font-bold uppercase text-slate-400">Default Tax (%)</label>
               <input
                 value={defaultTaxRate}
-                onChange={(e) => setDefaultTaxRate(e.target.value)}
+                onChange={(e) => {
+                  isDirtyRef.current = true;
+                  setDefaultTaxRate(e.target.value);
+                }}
                 className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
               />
             </div>
@@ -259,7 +372,10 @@ export function SettingsView() {
                 <button
                   type="button"
                   key={cur}
-                  onClick={() => setBaseCurrency(cur)}
+                  onClick={() => {
+                    isDirtyRef.current = true;
+                    setBaseCurrency(cur);
+                  }}
                   className={`px-3 py-1 rounded-full text-xs font-bold border cursor-pointer ${
                     baseCurrency === cur
                       ? "bg-yellow-400 text-slate-950 border-yellow-400"
@@ -276,7 +392,10 @@ export function SettingsView() {
             <label className="text-[11px] font-bold uppercase text-slate-400">Shop Address</label>
             <input
               value={address}
-              onChange={(e) => setAddress(e.target.value)}
+              onChange={(e) => {
+                isDirtyRef.current = true;
+                setAddress(e.target.value);
+              }}
               className="w-full px-3 py-2 rounded-xl bg-white/5 border border-white/10 text-sm text-white"
             />
           </div>
@@ -292,7 +411,10 @@ export function SettingsView() {
         </form>
 
         <button
-          onClick={logout}
+          onClick={() => {
+            memoryBrandingCache = null;
+            logout();
+          }}
           className="w-full py-3 rounded-xl bg-red-500/10 hover:bg-red-500/20 border border-red-500/30 text-red-400 font-bold text-xs flex items-center justify-center gap-2 cursor-pointer"
         >
           <LogOut className="w-4 h-4" /> Sign Out &amp; Clear Offline Counter Data

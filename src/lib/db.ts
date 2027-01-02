@@ -268,6 +268,11 @@ export async function setSyncMeta(key: string, value: string | null): Promise<vo
 }
 
 export async function clearLocalUserData(): Promise<void> {
+  try {
+    window.localStorage.removeItem("doneasap_pos_shop_branding");
+  } catch {
+    // ignore
+  }
   const db = await getSqliteDb();
   if (!db) {
     ["meta", "products", "clients", "receipts", "mutations", "cash_shifts", "cash_movements", "shop_expenses"].forEach((k) =>
