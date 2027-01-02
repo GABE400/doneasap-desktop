@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
-import { BarChart3, Download, Receipt, RefreshCw, Settings, ShoppingCart, Wifi, WifiOff } from "lucide-react";
+import { BarChart3, Download, ExternalLink, Receipt, RefreshCw, Settings, ShoppingCart, Wallet, Wifi, WifiOff } from "lucide-react";
 import { AuthProvider, useAuth } from "./lib/auth-context";
-import { getLastNetworkError } from "./lib/api";
+import { getLastNetworkError, openExternalUrl } from "./lib/api";
 import { checkForAppUpdate, downloadAndInstallUpdate, type UpdateCheckResult } from "./lib/updater";
 import { AuthScreen } from "./components/AuthScreen";
 import { OnboardingScreen } from "./components/OnboardingScreen";
 import { BillingGateScreen } from "./components/BillingGateScreen";
 import { PosRegister } from "./components/PosRegister";
+import { TillView } from "./components/TillView";
 import { ReceiptsView } from "./components/ReceiptsView";
 import { SalesView } from "./components/SalesView";
 import { SettingsView } from "./components/SettingsView";
@@ -14,7 +15,7 @@ import { SettingsView } from "./components/SettingsView";
 function DesktopShell() {
   const { user, billingLockReason, isLoading, isOnline, isSyncing, pendingCount, triggerSync } =
     useAuth();
-  const [tab, setTab] = useState<"pos" | "sales" | "receipts" | "settings">("pos");
+  const [tab, setTab] = useState<"pos" | "till" | "sales" | "receipts" | "settings">("pos");
   const [pendingUpdate, setPendingUpdate] = useState<UpdateCheckResult | null>(null);
   const [installingUpdate, setInstallingUpdate] = useState(false);
   const [updatePct, setUpdatePct] = useState<number | null>(null);
@@ -68,6 +69,7 @@ function DesktopShell() {
             {(
               [
                 { id: "pos", label: "Counter POS", Icon: ShoppingCart },
+                { id: "till", label: "Till & Cash", Icon: Wallet },
                 { id: "sales", label: "Sales", Icon: BarChart3 },
                 { id: "receipts", label: "Receipts", Icon: Receipt },
                 { id: "settings", label: "Settings", Icon: Settings },
@@ -93,6 +95,16 @@ function DesktopShell() {
         </div>
 
         <div className="flex items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => openExternalUrl("https://doneasap.app/dashboard")}
+            title="Open full DoneAsap Web HQ (CRM, AI Studio, Payroll & Billing)"
+            className="px-3 py-1.5 rounded-full bg-white/5 hover:bg-white/10 border border-white/10 text-[11px] font-bold text-slate-200 hover:text-yellow-300 flex items-center gap-1.5 cursor-pointer transition"
+          >
+            <span>Web HQ</span>
+            <ExternalLink className="w-3 h-3 text-yellow-400" />
+          </button>
+
           <span
             title={isOnline ? "Connected to doneasap.app" : getLastNetworkError() || "Offline mode"}
             className={`px-2.5 py-1 rounded-full text-[11px] font-bold flex items-center gap-1.5 border ${
@@ -147,6 +159,8 @@ function DesktopShell() {
 
       {tab === "pos" ? (
         <PosRegister />
+      ) : tab === "till" ? (
+        <TillView />
       ) : tab === "sales" ? (
         <SalesView />
       ) : tab === "receipts" ? (

@@ -6,16 +6,20 @@ import {
   countPendingMutations,
   decrementLocalProductStock,
   deleteLocalReceipt,
+  deleteLocalShopExpense,
   getSyncMeta,
   listLocalProducts,
   listLocalReceipts,
   listPendingMutations,
+  markShopExpenseSynced,
   purgeNonPosLocalReceipts,
   removePendingMutation,
   setSyncMeta,
   updateLocalProductFields,
   upsertLocalProduct,
   upsertLocalReceipt,
+  upsertShopExpense,
+  type LocalShopExpense,
 } from "./db";
 
 function isPosWalkInReceipt(r: Record<string, any>): boolean {
@@ -282,6 +286,80 @@ export async function enqueueOfflineProductUpdate(input: {
   }
 }
 
+export async function enqueueOfflineShopExpense(input: {
+  vendor: string;
+  category: string;
+  amount: number;
+  currency: string;
+  paidFromTill: boolean;
+  shiftId?: string | null;
+  notes?: string;
+}): Promise<LocalShopExpense> {
+  const localId = `local_exp_${generateUuid()}`;
+  const mutationId = `mut_exp_${generateUuid()}`;
+  const now = new Date().toISOString();
+  const cleanCurrency = input.currency.toUpperCase();
+  const cleanAmount = Number(Number(input.amount || 0).toFixed(2));
+  const cleanNotes = [
+    input.paidFromTill ? "Paid from Shop POS Cash Till" : "Shop Counter Expense (Desktop POS)",
+    input.notes?.trim() || "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+
+  const record: LocalShopExpense = {
+    id: localId,
+    server_id: null,
+    shift_id: input.shiftId || null,
+    vendor: input.vendor.trim(),
+    category: input.category.trim() || "shop_supplies",
+    amount: cleanAmount,
+    currency: cleanCurrency,
+    paid_from_till: input.paidFromTill ? 1 : 0,
+    notes: input.notes?.trim() || null,
+    synced: 0,
+    created_at: now,
+  };
+
+  await upsertShopExpense(record);
+
+  await addPendingMutation({
+    client_mutation_id: mutationId,
+    entity: "expenses",
+    operation: "create",
+    payload_json: JSON.stringify({
+      localTempId: localId,
+      vendor: record.vendor,
+      category: record.category,
+      amount: cleanAmount,
+      currency: cleanCurrency,
+      vault: input.paidFromTill ? "Shop POS Cash Till" : "Operating Vault",
+      date: now.slice(0, 10),
+      deductible: true,
+      receiptStatus: "Logged at POS",
+      notes: cleanNotes,
+    }),
+    created_at: now,
+    last_error: null,
+  });
+
+  return record;
+}
+
+export async function enqueueOfflineShopExpenseDelete(exp: LocalShopExpense): Promise<void> {
+  await deleteLocalShopExpense(exp.id);
+  if (exp.server_id) {
+    await addPendingMutation({
+      client_mutation_id: `mut_expdel_${generateUuid()}`,
+      entity: "expenses",
+      operation: "delete",
+      payload_json: JSON.stringify({ id: exp.server_id }),
+      created_at: new Date().toISOString(),
+      last_error: null,
+    });
+  }
+}
+
 export async function syncWithServer(): Promise<SyncRunSummary> {
   let pushed = 0;
   const pending = await listPendingMutations(50);
@@ -327,6 +405,15 @@ export async function syncWithServer(): Promise<SyncRunSummary> {
             const payload = JSON.parse(orig.payload_json);
             if (typeof payload.localTempId === "string" && payload.localTempId.startsWith("local_")) {
               await deleteLocalReceipt(payload.localTempId);
+            }
+          } catch {
+            // ignore
+          }
+        } else if (orig && orig.entity === "expenses" && orig.operation === "create") {
+          try {
+            const payload = JSON.parse(orig.payload_json);
+            if (typeof payload.localTempId === "string") {
+              await markShopExpenseSynced(payload.localTempId, r.serverId || null);
             }
           } catch {
             // ignore

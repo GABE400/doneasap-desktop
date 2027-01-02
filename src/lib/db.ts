@@ -47,6 +47,49 @@ export interface PendingMutationRow {
   last_error: string | null;
 }
 
+export interface LocalCashShift {
+  id: string;
+  status: "open" | "closed";
+  cashier_name: string;
+  currency: string;
+  opening_float: number;
+  expected_cash: number | null;
+  counted_cash: number | null;
+  variance: number | null;
+  cash_sales_total: number;
+  non_cash_sales_total: number;
+  cash_drops_total: number;
+  cash_in_total: number;
+  till_expenses_total: number;
+  notes: string | null;
+  opened_at: string;
+  closed_at: string | null;
+}
+
+export interface LocalCashMovement {
+  id: string;
+  shift_id: string;
+  kind: "drop" | "cash_in";
+  amount: number;
+  currency: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface LocalShopExpense {
+  id: string;
+  server_id: string | null;
+  shift_id: string | null;
+  vendor: string;
+  category: string;
+  amount: number;
+  currency: string;
+  paid_from_till: number; // 1 = deducted from cash drawer, 0 = external/mobile/bank
+  notes: string | null;
+  synced: number; // 1 = synced to cloud Expenses & P&L, 0 = pending
+  created_at: string;
+}
+
 let dbPromise: Promise<Database | null> | null = null;
 
 async function getSqliteDb(): Promise<Database | null> {
@@ -121,6 +164,52 @@ async function getSqliteDb(): Promise<Database | null> {
             last_error TEXT
           );
         `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS cash_shifts (
+            id TEXT PRIMARY KEY NOT NULL,
+            status TEXT NOT NULL DEFAULT 'open',
+            cashier_name TEXT NOT NULL DEFAULT 'Cashier',
+            currency TEXT NOT NULL DEFAULT 'USD',
+            opening_float REAL NOT NULL DEFAULT 0,
+            expected_cash REAL,
+            counted_cash REAL,
+            variance REAL,
+            cash_sales_total REAL NOT NULL DEFAULT 0,
+            non_cash_sales_total REAL NOT NULL DEFAULT 0,
+            cash_drops_total REAL NOT NULL DEFAULT 0,
+            cash_in_total REAL NOT NULL DEFAULT 0,
+            till_expenses_total REAL NOT NULL DEFAULT 0,
+            notes TEXT,
+            opened_at TEXT NOT NULL,
+            closed_at TEXT
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS cash_movements (
+            id TEXT PRIMARY KEY NOT NULL,
+            shift_id TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            reason TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          );
+        `);
+        await db.execute(`
+          CREATE TABLE IF NOT EXISTS shop_expenses (
+            id TEXT PRIMARY KEY NOT NULL,
+            server_id TEXT,
+            shift_id TEXT,
+            vendor TEXT NOT NULL,
+            category TEXT NOT NULL DEFAULT 'shop_supplies',
+            amount REAL NOT NULL DEFAULT 0,
+            currency TEXT NOT NULL DEFAULT 'USD',
+            paid_from_till INTEGER NOT NULL DEFAULT 1,
+            notes TEXT,
+            synced INTEGER NOT NULL DEFAULT 0,
+            created_at TEXT NOT NULL
+          );
+        `);
         return db;
       } catch (err) {
         console.error("[SQLite] Failed to initialize sqlite:doneasap_pos.db:", err);
@@ -181,7 +270,7 @@ export async function setSyncMeta(key: string, value: string | null): Promise<vo
 export async function clearLocalUserData(): Promise<void> {
   const db = await getSqliteDb();
   if (!db) {
-    ["meta", "products", "clients", "receipts", "mutations"].forEach((k) =>
+    ["meta", "products", "clients", "receipts", "mutations", "cash_shifts", "cash_movements", "shop_expenses"].forEach((k) =>
       window.localStorage.removeItem(`doneasap_pos_${k}`)
     );
     return;
@@ -190,6 +279,9 @@ export async function clearLocalUserData(): Promise<void> {
   await db.execute(`DELETE FROM clients`);
   await db.execute(`DELETE FROM receipts`);
   await db.execute(`DELETE FROM pending_mutations`);
+  await db.execute(`DELETE FROM cash_shifts`);
+  await db.execute(`DELETE FROM cash_movements`);
+  await db.execute(`DELETE FROM shop_expenses`);
   await db.execute(`DELETE FROM sync_meta`);
 }
 
@@ -563,4 +655,185 @@ export async function countPendingMutations(): Promise<number> {
     `SELECT COUNT(*) as cnt FROM pending_mutations`
   );
   return rows[0]?.cnt ?? 0;
+}
+
+// --- CASH DRAWER SHIFTS ---
+
+export async function listCashShifts(limit = 50): Promise<LocalCashShift[]> {
+  const db = await getSqliteDb();
+  if (!db) {
+    return lsRead<LocalCashShift[]>("cash_shifts", [])
+      .sort((a, b) => b.opened_at.localeCompare(a.opened_at))
+      .slice(0, limit);
+  }
+  return db.select<LocalCashShift[]>(
+    `SELECT * FROM cash_shifts ORDER BY opened_at DESC LIMIT $1`,
+    [limit]
+  );
+}
+
+export async function getActiveCashShift(): Promise<LocalCashShift | null> {
+  const db = await getSqliteDb();
+  if (!db) {
+    return lsRead<LocalCashShift[]>("cash_shifts", []).find((s) => s.status === "open") ?? null;
+  }
+  const rows = await db.select<LocalCashShift[]>(
+    `SELECT * FROM cash_shifts WHERE status = 'open' ORDER BY opened_at DESC LIMIT 1`
+  );
+  return rows[0] ?? null;
+}
+
+export async function upsertCashShift(shift: LocalCashShift): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    const list = lsRead<LocalCashShift[]>("cash_shifts", []).filter((s) => s.id !== shift.id);
+    list.push(shift);
+    lsWrite("cash_shifts", list);
+    return;
+  }
+  await db.execute(
+    `INSERT INTO cash_shifts (
+       id, status, cashier_name, currency, opening_float, expected_cash, counted_cash, variance,
+       cash_sales_total, non_cash_sales_total, cash_drops_total, cash_in_total, till_expenses_total,
+       notes, opened_at, closed_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+     ON CONFLICT(id) DO UPDATE SET
+       status = excluded.status,
+       cashier_name = excluded.cashier_name,
+       currency = excluded.currency,
+       opening_float = excluded.opening_float,
+       expected_cash = excluded.expected_cash,
+       counted_cash = excluded.counted_cash,
+       variance = excluded.variance,
+       cash_sales_total = excluded.cash_sales_total,
+       non_cash_sales_total = excluded.non_cash_sales_total,
+       cash_drops_total = excluded.cash_drops_total,
+       cash_in_total = excluded.cash_in_total,
+       till_expenses_total = excluded.till_expenses_total,
+       notes = excluded.notes,
+       closed_at = excluded.closed_at`,
+    [
+      shift.id,
+      shift.status,
+      shift.cashier_name,
+      shift.currency,
+      shift.opening_float,
+      shift.expected_cash,
+      shift.counted_cash,
+      shift.variance,
+      shift.cash_sales_total,
+      shift.non_cash_sales_total,
+      shift.cash_drops_total,
+      shift.cash_in_total,
+      shift.till_expenses_total,
+      shift.notes,
+      shift.opened_at,
+      shift.closed_at,
+    ]
+  );
+}
+
+export async function listCashMovements(shiftId: string): Promise<LocalCashMovement[]> {
+  const db = await getSqliteDb();
+  if (!db) {
+    return lsRead<LocalCashMovement[]>("cash_movements", [])
+      .filter((m) => m.shift_id === shiftId)
+      .sort((a, b) => b.created_at.localeCompare(a.created_at));
+  }
+  return db.select<LocalCashMovement[]>(
+    `SELECT * FROM cash_movements WHERE shift_id = $1 ORDER BY created_at DESC`,
+    [shiftId]
+  );
+}
+
+export async function insertCashMovement(m: LocalCashMovement): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    const list = lsRead<LocalCashMovement[]>("cash_movements", []);
+    list.push(m);
+    lsWrite("cash_movements", list);
+    return;
+  }
+  await db.execute(
+    `INSERT INTO cash_movements (id, shift_id, kind, amount, currency, reason, created_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [m.id, m.shift_id, m.kind, m.amount, m.currency, m.reason, m.created_at]
+  );
+}
+
+// --- QUICK SHOP / TILL EXPENSES ---
+
+export async function listShopExpenses(limit = 100): Promise<LocalShopExpense[]> {
+  const db = await getSqliteDb();
+  if (!db) {
+    return lsRead<LocalShopExpense[]>("shop_expenses", [])
+      .sort((a, b) => b.created_at.localeCompare(a.created_at))
+      .slice(0, limit);
+  }
+  return db.select<LocalShopExpense[]>(
+    `SELECT * FROM shop_expenses ORDER BY created_at DESC LIMIT $1`,
+    [limit]
+  );
+}
+
+export async function upsertShopExpense(exp: LocalShopExpense): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    const list = lsRead<LocalShopExpense[]>("shop_expenses", []).filter((e) => e.id !== exp.id);
+    list.push(exp);
+    lsWrite("shop_expenses", list);
+    return;
+  }
+  await db.execute(
+    `INSERT INTO shop_expenses (
+       id, server_id, shift_id, vendor, category, amount, currency, paid_from_till, notes, synced, created_at
+     ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+     ON CONFLICT(id) DO UPDATE SET
+       server_id = COALESCE(excluded.server_id, shop_expenses.server_id),
+       shift_id = excluded.shift_id,
+       vendor = excluded.vendor,
+       category = excluded.category,
+       amount = excluded.amount,
+       currency = excluded.currency,
+       paid_from_till = excluded.paid_from_till,
+       notes = excluded.notes,
+       synced = excluded.synced`,
+    [
+      exp.id,
+      exp.server_id,
+      exp.shift_id,
+      exp.vendor,
+      exp.category,
+      exp.amount,
+      exp.currency,
+      exp.paid_from_till,
+      exp.notes,
+      exp.synced,
+      exp.created_at,
+    ]
+  );
+}
+
+export async function markShopExpenseSynced(localId: string, serverId: string | null): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    const list = lsRead<LocalShopExpense[]>("shop_expenses", []).map((e) =>
+      e.id === localId ? { ...e, server_id: serverId || e.server_id, synced: 1 } : e
+    );
+    lsWrite("shop_expenses", list);
+    return;
+  }
+  await db.execute(
+    `UPDATE shop_expenses SET synced = 1, server_id = COALESCE($1, server_id) WHERE id = $2`,
+    [serverId, localId]
+  );
+}
+
+export async function deleteLocalShopExpense(id: string): Promise<void> {
+  const db = await getSqliteDb();
+  if (!db) {
+    lsWrite("shop_expenses", lsRead<LocalShopExpense[]>("shop_expenses", []).filter((e) => e.id !== id));
+    return;
+  }
+  await db.execute(`DELETE FROM shop_expenses WHERE id = $1`, [id]);
 }
