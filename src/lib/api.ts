@@ -96,7 +96,33 @@ export function saveStoredToken(token: string | null): void {
   }
 }
 
+function isAllowedExternalUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.protocol === "https:" &&
+      (parsed.hostname === "doneasap.app" || parsed.hostname.endsWith(".doneasap.app"))
+    ) {
+      return true;
+    }
+    if (
+      import.meta.env.DEV &&
+      parsed.protocol === "http:" &&
+      (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1")
+    ) {
+      return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
+  if (!isAllowedExternalUrl(url)) {
+    console.warn("[Security] Blocked opening untrusted external URL:", url);
+    return;
+  }
   if (isTauriRuntime()) {
     await openUrl(url).catch(() => {
       window.open(url, "_blank", "noopener,noreferrer");
