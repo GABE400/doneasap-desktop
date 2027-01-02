@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { Search } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Calendar, Search } from "lucide-react";
 import { useAuth } from "../lib/auth-context";
 import { listLocalReceipts, type LocalReceipt } from "../lib/db";
 import { ReceiptActionModal } from "./ReceiptActionModal";
@@ -9,6 +9,7 @@ export function ReceiptsView() {
   const { user, baseCurrency, isOnline, syncVersion } = useAuth();
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [search, setSearch] = useState("");
+  const [monthFilter, setMonthFilter] = useState<string>("all");
   const [selected, setSelected] = useState<LocalReceipt | null>(null);
 
   useEffect(() => {
@@ -19,17 +20,49 @@ export function ReceiptsView() {
       .catch(() => {});
   }, [syncVersion]);
 
-  const filtered = receipts.filter(
-    (r) =>
+  const monthOptions = useMemo(() => {
+    const keys = new Set<string>();
+    const now = new Date();
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      keys.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+    }
+    for (const r of receipts) {
+      const dt = new Date(r.created_at);
+      if (!Number.isNaN(dt.getTime())) {
+        keys.add(`${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`);
+      }
+    }
+    return Array.from(keys)
+      .sort((a, b) => b.localeCompare(a))
+      .map((key) => {
+        const [yStr, mStr] = key.split("-");
+        const label = new Date(Number(yStr), Number(mStr) - 1, 1).toLocaleDateString(undefined, {
+          month: "long",
+          year: "numeric",
+        });
+        return { key, label };
+      });
+  }, [receipts]);
+
+  const filtered = receipts.filter((r) => {
+    if (monthFilter !== "all") {
+      const dt = new Date(r.created_at);
+      if (Number.isNaN(dt.getTime())) return false;
+      const mk = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+      if (mk !== monthFilter) return false;
+    }
+    return (
       r.receipt_number.toLowerCase().includes(search.toLowerCase()) ||
       r.client_name.toLowerCase().includes(search.toLowerCase()) ||
       (r.rail || "").toLowerCase().includes(search.toLowerCase())
-  );
+    );
+  });
 
   const receiptsPagination = usePagination(filtered, {
     initialPageSize: 15,
     pageSizeOptions: [15, 25, 50, 100],
-    resetKey: search,
+    resetKey: `${search}:${monthFilter}`,
   });
 
   const parseItems = (raw?: string | null) => {
@@ -57,14 +90,34 @@ export function ReceiptsView() {
             {receipts.length} walk-in counter receipts · Click any receipt to Print, Download Offline, Email, or WhatsApp
           </p>
         </div>
-        <div className="relative w-80">
-          <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search receipt #, customer, rail..."
-            className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0e1320] border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
-          />
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex items-center gap-1.5 px-3 py-2 rounded-xl bg-[#0e1320] border border-white/10">
+            <Calendar className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
+            <select
+              aria-label="Filter receipts by month"
+              value={monthFilter}
+              onChange={(e) => setMonthFilter(e.target.value)}
+              className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+            >
+              <option value="all" className="bg-[#0e1320] text-white">
+                All Months
+              </option>
+              {monthOptions.map((m) => (
+                <option key={m.key} value={m.key} className="bg-[#0e1320] text-white">
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="relative w-72">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+            <input
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search receipt #, customer, rail..."
+              className="w-full pl-9 pr-3 py-2 rounded-xl bg-[#0e1320] border border-white/10 text-xs text-white focus:outline-none focus:border-yellow-400"
+            />
+          </div>
         </div>
       </div>
 

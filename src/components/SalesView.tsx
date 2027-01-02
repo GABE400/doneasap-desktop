@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import {
   BarChart3,
+  Calendar,
   Clock,
   CreditCard,
   Download,
@@ -21,21 +22,55 @@ import {
 import { openSavedFile, revealSavedFile, saveFileToComputer } from "../lib/download";
 import { PaginationBar, usePagination } from "./PaginationBar";
 
-type PeriodKey = "today" | "yesterday" | "week" | "month" | "all";
+type PeriodKey = "today" | "yesterday" | "week" | "month" | "last_month" | "custom_month" | "all";
 
-const PERIOD_LABELS: Record<PeriodKey, string> = {
-  today: "Today",
-  yesterday: "Yesterday",
-  week: "Last 7 Days",
-  month: "This Month",
-  all: "All Time",
-};
+const QUICK_PERIOD_KEYS: Array<Exclude<PeriodKey, "custom_month">> = [
+  "today",
+  "yesterday",
+  "week",
+  "month",
+  "last_month",
+  "all",
+];
+
+function toMonthKey(isoDate: string): string | null {
+  const dt = new Date(isoDate);
+  if (Number.isNaN(dt.getTime())) return null;
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function formatMonthKey(key: string, long = false): string {
+  const [yStr, mStr] = key.split("-");
+  const y = Number(yStr);
+  const m = Number(mStr) - 1;
+  if (!Number.isFinite(y) || !Number.isFinite(m) || m < 0 || m > 11) return key;
+  return new Date(y, m, 1).toLocaleDateString(undefined, {
+    month: long ? "long" : "short",
+    year: "numeric",
+  });
+}
+
+function getLastMonthKey(): string {
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, "0")}`;
+}
+
+function getPeriodLabel(period: PeriodKey, selectedMonthKey: string): string {
+  if (period === "today") return "Today";
+  if (period === "yesterday") return "Yesterday";
+  if (period === "week") return "Last 7 Days";
+  if (period === "month") return "This Month";
+  if (period === "last_month") return formatMonthKey(getLastMonthKey());
+  if (period === "custom_month") return formatMonthKey(selectedMonthKey, true);
+  return "All Time";
+}
 
 function startOfDay(d: Date): Date {
   return new Date(d.getFullYear(), d.getMonth(), d.getDate(), 0, 0, 0, 0);
 }
 
-function isInPeriod(isoDate: string, period: PeriodKey): boolean {
+function isInPeriod(isoDate: string, period: PeriodKey, selectedMonthKey: string): boolean {
   if (period === "all") return true;
   const date = new Date(isoDate);
   if (Number.isNaN(date.getTime())) return false;
@@ -59,6 +94,14 @@ function isInPeriod(isoDate: string, period: PeriodKey): boolean {
   if (period === "month") {
     const monthStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
     return date >= monthStart;
+  }
+  if (period === "last_month") {
+    const prevStart = new Date(now.getFullYear(), now.getMonth() - 1, 1, 0, 0, 0, 0);
+    const thisStart = new Date(now.getFullYear(), now.getMonth(), 1, 0, 0, 0, 0);
+    return date >= prevStart && date < thisStart;
+  }
+  if (period === "custom_month") {
+    return toMonthKey(isoDate) === selectedMonthKey;
   }
   return true;
 }
@@ -101,6 +144,7 @@ export function SalesView() {
   const [receipts, setReceipts] = useState<LocalReceipt[]>([]);
   const [products, setProducts] = useState<LocalProduct[]>([]);
   const [period, setPeriod] = useState<PeriodKey>("today");
+  const [selectedMonthKey, setSelectedMonthKey] = useState<string>(() => getLastMonthKey());
   const [notice, setNotice] = useState<{ text: string; savedPath?: string; isError?: boolean } | null>(
     null
   );
@@ -114,9 +158,34 @@ export function SalesView() {
       .catch(() => {});
   }, [syncVersion]);
 
+  const availableMonths = useMemo(() => {
+    const set = new Set<string>();
+    const now = new Date();
+    for (let i = 0; i < 12; i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      set.add(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+    }
+    for (const r of receipts) {
+      const mk = toMonthKey(r.created_at);
+      if (mk) set.add(mk);
+    }
+    return Array.from(set).sort((a, b) => b.localeCompare(a));
+  }, [receipts]);
+
+  const activePeriodLabel = useMemo(
+    () => getPeriodLabel(period, selectedMonthKey),
+    [period, selectedMonthKey]
+  );
+
+  const activeFileTag = useMemo(() => {
+    if (period === "last_month") return getLastMonthKey();
+    if (period === "custom_month") return selectedMonthKey;
+    return `${period}-${new Date().toISOString().slice(0, 10)}`;
+  }, [period, selectedMonthKey]);
+
   const filtered = useMemo(
-    () => receipts.filter((r) => isInPeriod(r.created_at, period)),
-    [receipts, period]
+    () => receipts.filter((r) => isInPeriod(r.created_at, period, selectedMonthKey)),
+    [receipts, period, selectedMonthKey]
   );
 
   const primaryCurrency = baseCurrency || "USD";
@@ -258,8 +327,62 @@ export function SalesView() {
   const itemsPagination = usePagination(stats.allItems, {
     initialPageSize: 10,
     pageSizeOptions: [10, 25, 50],
-    resetKey: period,
+    resetKey: `${period}:${selectedMonthKey}`,
   });
+
+  // Month-by-Month Rollup across all local POS receipts (so cashier/owner can inspect December or any month in 1 click)
+  const monthlyHistory = useMemo(() => {
+    const byMonth = new Map<
+      string,
+      { key: string; label: string; revenue: number; cost: number; profit: number; txCount: number }
+    >();
+
+    for (const mk of availableMonths.slice(0, 12)) {
+      byMonth.set(mk, {
+        key: mk,
+        label: formatMonthKey(mk, true),
+        revenue: 0,
+        cost: 0,
+        profit: 0,
+        txCount: 0,
+      });
+    }
+
+    for (const r of receipts) {
+      const mk = toMonthKey(r.created_at);
+      if (!mk) continue;
+      const entry = byMonth.get(mk) || {
+        key: mk,
+        label: formatMonthKey(mk, true),
+        revenue: 0,
+        cost: 0,
+        profit: 0,
+        txCount: 0,
+      };
+      const rev = Number(r.amount || 0);
+      let receiptCost = 0;
+      if (r.items_json) {
+        try {
+          const parsed = JSON.parse(r.items_json);
+          if (Array.isArray(parsed)) {
+            for (const it of parsed) {
+              const qty = Number(it.quantity || 1);
+              receiptCost += qty * resolveItemCost(it as Record<string, unknown>);
+            }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      entry.revenue += rev;
+      entry.cost += receiptCost;
+      entry.profit = entry.revenue - entry.cost;
+      entry.txCount += 1;
+      byMonth.set(mk, entry);
+    }
+
+    return Array.from(byMonth.values()).sort((a, b) => b.key.localeCompare(a.key));
+  }, [receipts, availableMonths, productCostLookup]);
 
   const orgName = user?.organizationName || "DoneAsap POS";
 
@@ -294,7 +417,7 @@ export function SalesView() {
 <html lang="en">
 <head>
   <meta charset="utf-8" />
-  <title>Z-Report — ${escapeHtml(PERIOD_LABELS[period])}</title>
+  <title>Z-Report — ${escapeHtml(activePeriodLabel)}</title>
   <style>
     body { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: #f8fafc; color: #0f172a; margin: 0; padding: 24px; }
     .sheet { max-width: 380px; margin: 0 auto; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px; }
@@ -311,7 +434,7 @@ export function SalesView() {
 <body>
   <div class="sheet">
     <h1>${escapeHtml(orgName)}</h1>
-    <div class="sub">POS Sales Summary (Z-Report)<br/>Period: ${escapeHtml(PERIOD_LABELS[period])}<br/>Generated: ${escapeHtml(generatedAt)}</div>
+    <div class="sub">POS Sales Summary (Z-Report)<br/>Period: ${escapeHtml(activePeriodLabel)}<br/>Generated: ${escapeHtml(generatedAt)}</div>
     <div class="divider"></div>
     <table>
       <tr><td>Total Sales</td><td style="text-align:right" class="total">${escapeHtml(primaryCurrency)} ${stats.totalRevenue.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })}</td></tr>
@@ -342,8 +465,7 @@ export function SalesView() {
 
   const handleDownloadZReport = async () => {
     const html = buildZReportHtml();
-    const stamp = new Date().toISOString().slice(0, 10);
-    const filename = `DoneAsap-ZReport-${period}-${stamp}.html`;
+    const filename = `DoneAsap-ZReport-${activeFileTag}.html`;
     const res = await saveFileToComputer(filename, html, "text/html;charset=utf-8");
     if (!res.ok) {
       flashNotice(res.error || "Could not save Z-Report.", undefined, true);
@@ -351,8 +473,8 @@ export function SalesView() {
     }
     flashNotice(
       res.savedPath
-        ? `Saved Z-Report (${PERIOD_LABELS[period]}) to ${res.savedPath}`
-        : `Saved Z-Report (${PERIOD_LABELS[period]}) to Downloads.`,
+        ? `Saved Z-Report (${activePeriodLabel}) to ${res.savedPath}`
+        : `Saved Z-Report (${activePeriodLabel}) to Downloads.`,
       res.savedPath
     );
   };
@@ -406,8 +528,7 @@ export function SalesView() {
     });
 
     const csv = [headers.join(","), ...rows].join("\r\n");
-    const stamp = new Date().toISOString().slice(0, 10);
-    const filename = `DoneAsap-Sales-${period}-${stamp}.csv`;
+    const filename = `DoneAsap-Sales-${activeFileTag}.csv`;
     const res = await saveFileToComputer(filename, csv, "text/csv;charset=utf-8");
     if (!res.ok) {
       flashNotice(res.error || "Could not export CSV.", undefined, true);
@@ -440,8 +561,8 @@ export function SalesView() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center bg-[#0e1320] border border-white/10 rounded-xl p-1">
-            {(Object.keys(PERIOD_LABELS) as PeriodKey[]).map((key) => (
+          <div className="flex flex-wrap items-center bg-[#0e1320] border border-white/10 rounded-xl p-1">
+            {QUICK_PERIOD_KEYS.map((key) => (
               <button
                 key={key}
                 onClick={() => setPeriod(key)}
@@ -451,9 +572,38 @@ export function SalesView() {
                     : "text-slate-300 hover:text-white"
                 }`}
               >
-                {PERIOD_LABELS[key]}
+                {key === "last_month"
+                  ? formatMonthKey(getLastMonthKey())
+                  : getPeriodLabel(key, selectedMonthKey)}
               </button>
             ))}
+          </div>
+
+          <div className="flex items-center gap-1.5 bg-[#0e1320] border border-white/10 rounded-xl px-2.5 py-1.5">
+            <Calendar className="w-3.5 h-3.5 text-yellow-400 shrink-0" />
+            <select
+              aria-label="Filter POS sales by specific month"
+              value={period === "custom_month" ? selectedMonthKey : ""}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) {
+                  setPeriod("month");
+                  return;
+                }
+                setSelectedMonthKey(val);
+                setPeriod("custom_month");
+              }}
+              className="bg-transparent text-xs font-bold text-white focus:outline-none cursor-pointer"
+            >
+              <option value="" className="bg-[#0e1320] text-slate-300">
+                Pick Month…
+              </option>
+              {availableMonths.map((mk) => (
+                <option key={mk} value={mk} className="bg-[#0e1320] text-white">
+                  {formatMonthKey(mk, true)}
+                </option>
+              ))}
+            </select>
           </div>
 
           <button
@@ -519,7 +669,7 @@ export function SalesView() {
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 no-print">
         <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
           <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-            <span>Total Sales ({PERIOD_LABELS[period]})</span>
+            <span>Total Sales ({activePeriodLabel})</span>
             <Wallet className="w-4 h-4 text-yellow-400" />
           </div>
           <div className="text-2xl font-extrabold text-white mt-2">
@@ -551,7 +701,7 @@ export function SalesView() {
 
         <div className="p-4 rounded-2xl bg-[#0e1320] border border-white/10">
           <div className="flex items-center justify-between text-xs text-slate-400 font-semibold">
-            <span>Gross Profit ({PERIOD_LABELS[period]})</span>
+            <span>Gross Profit ({activePeriodLabel})</span>
             <TrendingUp className="w-4 h-4 text-emerald-400" />
           </div>
           <div
@@ -608,7 +758,7 @@ export function SalesView() {
 
           {stats.methods.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400">
-              No sales recorded for {PERIOD_LABELS[period].toLowerCase()}.
+              No sales recorded for {activePeriodLabel.toLowerCase()}.
             </div>
           ) : (
             <div className="flex flex-col gap-3">
@@ -652,13 +802,13 @@ export function SalesView() {
               <span>Items Sold ({stats.allItems.length})</span>
             </h2>
             <p className="text-[11px] text-slate-400">
-              Ranked by revenue in {PERIOD_LABELS[period].toLowerCase()}
+              Ranked by revenue in {activePeriodLabel.toLowerCase()}
             </p>
           </div>
 
           {stats.allItems.length === 0 ? (
             <div className="py-10 text-center text-xs text-slate-400">
-              No itemized sales recorded for {PERIOD_LABELS[period].toLowerCase()}.
+              No itemized sales recorded for {activePeriodLabel.toLowerCase()}.
             </div>
           ) : (
             <>
@@ -728,7 +878,7 @@ export function SalesView() {
                   : "Daily Sales Activity"}
               </h2>
               <p className="text-[11px] text-slate-400">
-                Revenue distribution across {PERIOD_LABELS[period].toLowerCase()}
+                Revenue distribution across {activePeriodLabel.toLowerCase()}
               </p>
             </div>
           </div>
@@ -756,6 +906,66 @@ export function SalesView() {
         </div>
       )}
 
+      {/* Monthly Walk-in POS History (Inspect December or any past month in 1 click) */}
+      <div className="p-5 rounded-2xl bg-[#0e1320] border border-white/10 no-print">
+        <div className="flex items-center justify-between gap-3 mb-3">
+          <div>
+            <h2 className="text-sm font-extrabold text-white flex items-center gap-2">
+              <Calendar className="w-4 h-4 text-yellow-400" />
+              <span>Monthly Sales History</span>
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Click any month to view its exact sales, profit, Z-Report, and CSV export
+            </p>
+          </div>
+        </div>
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+          {monthlyHistory.map((m) => {
+            const isSelected =
+              (period === "custom_month" && selectedMonthKey === m.key) ||
+              (period === "last_month" && m.key === getLastMonthKey()) ||
+              (period === "month" &&
+                m.key ===
+                  `${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`);
+            return (
+              <button
+                type="button"
+                key={m.key}
+                onClick={() => {
+                  setSelectedMonthKey(m.key);
+                  setPeriod("custom_month");
+                }}
+                className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                  isSelected
+                    ? "bg-yellow-400/15 border-yellow-400/60"
+                    : "bg-white/[0.02] border-white/10 hover:border-yellow-400/40 hover:bg-white/[0.04]"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-extrabold text-white">{m.label}</span>
+                  <span className="text-[10px] font-mono text-slate-400">
+                    {m.txCount} {m.txCount === 1 ? "sale" : "sales"}
+                  </span>
+                </div>
+                <div className="text-sm font-extrabold text-yellow-400 mt-1">
+                  {primaryCurrency}{" "}
+                  {m.revenue.toLocaleString(undefined, {
+                    minimumFractionDigits: 2,
+                    maximumFractionDigits: 2,
+                  })}
+                </div>
+                {m.cost > 0 && (
+                  <div className="text-[10px] font-mono text-emerald-400 mt-0.5">
+                    Profit: {primaryCurrency}{" "}
+                    {m.profit.toLocaleString(undefined, { maximumFractionDigits: 2 })}
+                  </div>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
       {/* Printable 80mm Z-Report block (shown only during window.print()) */}
       <div
         id="printable-receipt"
@@ -763,7 +973,7 @@ export function SalesView() {
       >
         <div className="text-center font-bold text-sm uppercase">{orgName}</div>
         <div className="text-center text-[11px]">
-          POS Z-REPORT — {PERIOD_LABELS[period].toUpperCase()}
+          POS Z-REPORT — {activePeriodLabel.toUpperCase()}
         </div>
         <div className="text-center text-[10px] mb-2">{new Date().toLocaleString()}</div>
         <hr className="border-dashed border-black my-2" />
